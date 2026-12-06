@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>بئر الخير للمياه - نظام الحسابات والأرباح</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div>
+        <h1 id="appWellName">بئر الخير للمياه</h1>
+        <p class="subtitle">إدارة البيع بالوايت والساعة • الديون • المصروفات • الشركاء ونظام الأدوار</p>
+      </div>
+      <div class="period-filter" id="dashboardPeriodFilter">
+        <button type="button" class="chip active" data-period="all" onclick="setPeriod('all')">الكل</button>
+        <button type="button" class="chip" data-period="today" onclick="setPeriod('today')">اليوم</button>
+        <button type="button" class="chip" data-period="month" onclick="setPeriod('month')">هذا الشهر</button>
+      </div>
+    </div>
+
+    <nav class="tabs-nav" aria-label="الأقسام الرئيسية">
+      <button type="button" class="tab-btn active" data-tab="dashboard" onclick="switchTab('dashboard')">الرئيسية</button>
+      <button type="button" class="tab-btn" data-tab="sales" onclick="switchTab('sales')">المبيعات</button>
+      <button type="button" class="tab-btn" data-tab="expenses" onclick="switchTab('expenses')">المصروفات</button>
+      <button type="button" class="tab-btn" data-tab="customers" onclick="switchTab('customers')">العملاء والديون</button>
+      <button type="button" class="tab-btn" data-tab="partners" onclick="switchTab('partners')">الشركاء والأرباح</button>
+      <button type="button" class="tab-btn" data-tab="settings" onclick="switchTab('settings')">الإعدادات والنسخ</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- الرئيسية -->
+    <section id="tab-dashboard" class="tab-content active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">إجمالي المبيعات</span>
+          <strong class="kpi-value" id="kpiTotalSales">0 ر.ي</strong>
+          <small class="kpi-sub" id="kpiSalesBreakdown">وايت: 0 ر.ي | ساعة: 0 ر.ي</small>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">النقد المحصّل فعلياً</span>
+          <strong class="kpi-value text-success" id="kpiCashCollected">0 ر.ي</strong>
+          <small class="kpi-sub">يشمل المبيعات النقدية وسداد الديون</small>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">إجمالي المصروفات</span>
+          <strong class="kpi-value text-danger" id="kpiExpenses">0 ر.ي</strong>
+          <small class="kpi-sub">تشغيلية + صيانة</small>
+        </div>
+
+        <div class="kpi-card highlight">
+          <span class="kpi-label">صافي الربح القابل للتوزيع</span>
+          <strong class="kpi-value" id="kpiDistributableProfit">0 ر.ي</strong>
+          <small class="kpi-sub" id="kpiReserveInfo">احتياطي الصيانة (10%): 0 ر.ي</small>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">رصيد احتياطي الصيانة</span>
+          <strong class="kpi-value text-info" id="kpiReserveBalance">0 ر.ي</strong>
+          <small class="kpi-sub">المقتطع مطروحاً منه مصروفات الصيانة</small>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">إجمالي الديون المستحقة لنا</span>
+          <strong class="kpi-value text-warning" id="kpiTotalDebts">0 ر.ي</strong>
+          <small class="kpi-sub">المتبقي في ذمة العملاء</small>
+        </div>
+      </div>
+
+      <div id="recentActivityCard" class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2>آخر العمليات</h2>
+          <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('recentActivityCard')">طباعة</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>التاريخ</th>
+                <th>النوع</th>
+                <th>البيان</th>
+                <th>الشريك</th>
+                <th>الدفع</th>
+                <th>المبلغ</th>
+              </tr>
+            </thead>
+            <tbody id="recentActivityBody">
+              <tr><td colspan="6">لا توجد عمليات مسجلة بعد.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- المبيعات -->
+    <section id="tab-sales" class="tab-content">
+      <div class="sub-nav" data-group="sales">
+        <button type="button" class="sub-tab-btn active" data-sub="form" onclick="switchSubTab('sales', 'form')">تسجيل بيع</button>
+        <button type="button" class="sub-tab-btn" data-sub="list" onclick="switchSubTab('sales', 'list')">سجل المبيعات</button>
+      </div>
+
+      <div id="sub-sales-form" class="sub-panel active">
+        <div class="card">
+          <h2>تسجيل عملية بيع جديدة</h2>
+          <form id="saleForm" onsubmit="handleSaleSubmit(event)">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="saleDate">التاريخ</label>
+                <input type="date" id="saleDate" required />
+              </div>
+
+              <div class="form-group">
+                <label for="saleMode">نوع البيع</label>
+                <select id="saleMode" onchange="toggleSaleModeFields()">
+                  <option value="tanker">بالوايت (صهريج / رد)</option>
+                  <option value="hour">بالساعة (ضخ مباشر)</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="saleCustomer">العميل</label>
+                <select id="saleCustomer"></select>
+              </div>
+
+              <div class="form-group">
+                <label for="salePartner">الشريك المسجل عليه العملية</label>
+                <select id="salePartner"></select>
+              </div>
+            </div>
+
+            <!-- حقول البيع بالوايت -->
+            <div id="tankerFields" class="form-grid">
+              <div class="form-group">
+                <label for="tankerCapacityLiters">سعة الوايت باللتر (اختياري)</label>
+                <input type="number" id="tankerCapacityLiters" min="0" step="any" placeholder="مثال: 4500" oninput="calculateSaleTotal()" />
+              </div>
+
+              <div class="form-group">
+                <label for="tankerCount">عدد الوايتات</label>
+                <input type="number" id="tankerCount" min="0" step="any" value="1" oninput="calculateSaleTotal()" />
+              </div>
+
+              <div class="form-group">
+                <label for="tankerPricingMode">طريقة تسعير الوايت</label>
+                <select id="tankerPricingMode" onchange="calculateSaleTotal()">
+                  <option value="per_tanker">سعر ثابت للوايت</option>
+                  <option value="per_liter">سعر لكل لتر</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="tankerRate">السعر</label>
+                <input type="number" id="tankerRate" min="0" step="any" oninput="calculateSaleTotal()" />
+              </div>
+            </div>
+
+            <!-- حقول البيع بالساعة -->
+            <div id="hourFields" class="form-grid hidden">
+              <div class="form-group">
+                <label for="timeStart">وقت البداية (اختياري)</label>
+                <input type="time" id="timeStart" onchange="calcHoursFromTime()" />
+              </div>
+
+              <div class="form-group">
+                <label for="timeEnd">وقت النهاية (اختياري)</label>
+                <input type="time" id="timeEnd" onchange="calcHoursFromTime()" />
+              </div>
+
+              <div class="form-group">
+                <label for="hoursCount">عدد الساعات (مثال: 2.5 أو 2:30)</label>
+                <input type="text" id="hoursCount" placeholder="مثال: 2.5 أو 2:30" oninput="calculateSaleTotal()" />
+              </div>
+
+              <div class="form-group">
+                <label for="hourRate">سعر الساعة</label>
+                <input type="number" id="hourRate" min="0" step="any" oninput="calculateSaleTotal()" />
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="saleTotal">الإجمالي</label>
+                <input type="number" id="saleTotal" readonly />
+              </div>
+
+              <div class="form-group">
+                <label for="salePaymentType">حالة الدفع</label>
+                <select id="salePaymentType" onchange="togglePaidAmountField()">
+                  <option value="cash">نقدي بالكامل</option>
+                  <option value="credit">آجل (على الحساب)</option>
+                  <option value="partial">مدفوع جزئياً</option>
+                </select>
+              </div>
+
+              <div class="form-group hidden" id="paidAmountGroup">
+                <label for="salePaidAmount">المبلغ المدفوع الآن</label>
+                <input type="number" id="salePaidAmount" min="0" step="any" value="0" />
+              </div>
+
+              <div class="form-group">
+                <label for="saleNotes">ملاحظات</label>
+                <input type="text" id="saleNotes" placeholder="رقم اللوحة أو اسم السائق أو ملاحظة" />
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">حفظ عملية البيع</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="sub-sales-list" class="sub-panel">
+        <div id="salesListCard" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>سجل المبيعات</h2>
+            <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('salesListCard')">طباعة</button>
+          </div>
+          <div class="form-group" style="max-width:340px;">
+            <input type="search" id="salesSearch" placeholder="بحث باسم العميل أو الشريك أو البيان..." oninput="renderSalesTable()" />
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>العميل</th>
+                  <th>الشريك</th>
+                  <th>التفاصيل</th>
+                  <th>الإجمالي</th>
+                  <th>المدفوع</th>
+                  <th>المتبقي</th>
+                  <th class="no-print">إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="salesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- المصروفات -->
+    <section id="tab-expenses" class="tab-content">
+      <div class="sub-nav" data-group="expenses">
+        <button type="button" class="sub-tab-btn active" data-sub="form" onclick="switchSubTab('expenses', 'form')">تسجيل مصروف</button>
+        <button type="button" class="sub-tab-btn" data-sub="list" onclick="switchSubTab('expenses', 'list')">سجل المصروفات</button>
+      </div>
+
+      <div id="sub-expenses-form" class="sub-panel active">
+        <div class="card">
+          <h2>تسجيل مصروف جديد</h2>
+          <form id="expenseForm" onsubmit="handleExpenseSubmit(event)">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="expenseDate">التاريخ</label>
+                <input type="date" id="expenseDate" required />
+              </div>
+
+              <div class="form-group">
+                <label for="expenseCategory">البند / النوع</label>
+                <select id="expenseCategory">
+                  <option value="ديزل / وقود">ديزل / وقود</option>
+                  <option value="كهرباء">كهرباء</option>
+                  <option value="صيانة وغطاس">صيانة وغطاس</option>
+                  <option value="زيوت ومستلزمات">زيوت ومستلزمات</option>
+                  <option value="أجور وتشغيل">أجور وتشغيل</option>
+                  <option value="أخرى">أخرى</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="expensePartner">الشريك المسجل عليه المصروف</label>
+                <select id="expensePartner"></select>
+              </div>
+
+              <div class="form-group">
+                <label for="expenseSource">مصدر التمويل</label>
+                <select id="expenseSource">
+                  <option value="operating">مصروف تشغيلي عادي</option>
+                  <option value="reserve">من احتياطي الصيانة</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="expenseAmount">المبلغ</label>
+                <input type="number" id="expenseAmount" min="0" step="any" required />
+              </div>
+
+              <div class="form-group">
+                <label for="expenseNotes">البيان / ملاحظات</label>
+                <input type="text" id="expenseNotes" placeholder="تفاصيل المصروف..." />
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">حفظ المصروف</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="sub-expenses-list" class="sub-panel">
+        <div id="expensesListCard" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>سجل المصروفات</h2>
+            <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('expensesListCard')">طباعة</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>البند</th>
+                  <th>الشريك</th>
+                  <th>المصدر</th>
+                  <th>البيان</th>
+                  <th>المبلغ</th>
+                  <th class="no-print">إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="expensesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- العملاء والديون -->
+    <section id="tab-customers" class="tab-content">
+      <div class="sub-nav" data-group="customers">
+        <button type="button" class="sub-tab-btn active" data-sub="add" onclick="switchSubTab('customers', 'add')">إضافة عميل</button>
+        <button type="button" class="sub-tab-btn" data-sub="payment" onclick="switchSubTab('customers', 'payment')">سند قبض / سداد</button>
+        <button type="button" class="sub-tab-btn" data-sub="balances" onclick="switchSubTab('customers', 'balances')">أرصدة الديون</button>
+        <button type="button" class="sub-tab-btn" data-sub="statement" onclick="switchSubTab('customers', 'statement')">كشف حساب عميل</button>
+      </div>
+
+      <div id="sub-customers-add" class="sub-panel active">
+        <div class="card">
+          <h2>إضافة عميل</h2>
+          <form id="customerForm" onsubmit="handleCustomerSubmit(event)">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="customerName">اسم العميل</label>
+                <input type="text" id="customerName" required placeholder="مثال: سالم العامري" />
+              </div>
+              <div class="form-group">
+                <label for="customerPhone">رقم الهاتف (اختياري)</label>
+                <input type="text" id="customerPhone" placeholder="77xxxxxxx" />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">إضافة العميل</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="sub-customers-payment" class="sub-panel">
+        <div class="card">
+          <h2>تسجيل سداد من عميل</h2>
+          <form id="paymentForm" onsubmit="handlePaymentSubmit(event)">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="paymentCustomer">العميل</label>
+                <select id="paymentCustomer"></select>
+              </div>
+              <div class="form-group">
+                <label for="paymentPartner">الشريك المستلم للسداد</label>
+                <select id="paymentPartner"></select>
+              </div>
+              <div class="form-group">
+                <label for="paymentAmount">المبلغ المسدد</label>
+                <input type="number" id="paymentAmount" min="0" step="any" required />
+              </div>
+              <div class="form-group">
+                <label for="paymentDate">التاريخ</label>
+                <input type="date" id="paymentDate" required />
+              </div>
+              <div class="form-group">
+                <label for="paymentNotes">ملاحظات</label>
+                <input type="text" id="paymentNotes" placeholder="سند قبض نقدي أو حوالة..." />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">تسجيل السداد</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="paymentsHistoryCard" class="card" style="margin-top:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>سجل سندات القبض والسداد</h2>
+            <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('paymentsHistoryCard')">طباعة</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>العميل</th>
+                  <th>الشريك</th>
+                  <th>ملاحظات</th>
+                  <th>المبلغ المسدد</th>
+                  <th class="no-print">إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="paymentsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-customers-balances" class="sub-panel">
+        <div id="customersBalancesCard" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>أرصدة العملاء والديون</h2>
+            <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('customersBalancesCard')">طباعة</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>العميل</th>
+                  <th>الهاتف</th>
+                  <th>إجمالي المشتريات</th>
+                  <th>المدفوع</th>
+                  <th>المتبقي عليه</th>
+                  <th class="no-print">كشف</th>
+                </tr>
+              </thead>
+              <tbody id="customersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-customers-statement" class="sub-panel">
+        <div id="customerStatementCard" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <h2 id="statementTitle">كشف حساب عميل</h2>
+              <p id="statementMeta" class="kpi-sub"></p>
+            </div>
+            <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('customerStatementCard')">طباعة</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>البيان</th>
+                  <th>له / مدفوع</th>
+                  <th>عليه / مبيعات</th>
+                </tr>
+              </thead>
+              <tbody id="statementTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- الشركاء والأرباح -->
+    <section id="tab-partners" class="tab-content">
+      <div class="sub-nav" data-group="partners">
+        <button type="button" class="sub-tab-btn active" data-sub="add" onclick="switchSubTab('partners', 'add')">إضافة شريك</button>
+        <button type="button" class="sub-tab-btn" data-sub="payout" onclick="switchSubTab('partners', 'payout')">صرف أرباح</button>
+        <button type="button" class="sub-tab-btn" data-sub="shares" onclick="switchSubTab('partners', 'shares')">حصص الأرباح</button>
+        <button type="button" class="sub-tab-btn" data-sub="statement" onclick="switchSubTab('partners', 'statement')">كشف حساب شريك</button>
+        <button type="button" class="sub-tab-btn" data-sub="dawer" onclick="switchSubTab('partners', 'dawer')">الأدوار</button>
+      </div>
+
+      <div id="sub-partners-add" class="sub-panel active">
+        <div class="card">
+          <h2>إضافة شريك</h2>
+          <form id="partnerForm" onsubmit="handlePartnerSubmit(event)">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="partnerName">اسم الشريك</label>
+                <input type="text" id="partnerName" required placeholder="مثال: عمر جازم" />
+              </div>
+              <div class="form-group">
+                <label for="partnerShare">نسبة الشريك (%)</label>
+                <input type="number" id="partnerShare" min="0.1" max="100" step="any" required placeholder="مثال: 25" />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">إضافة الشريك</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="sub-partners-payout" class="sub-panel">
+        <div class="card">
+          <h2>صرف أرباح / مسحوبات شريك</h2>
+          <form id="payoutForm" onsubmit="handlePayoutSubmit(event)">
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="payoutPartner">الشريك</label>
+                <select id="payoutPartner"></select>
+              </div>
+              <div class="form-group">
+                <label for="payoutAmount">المبلغ المصروف</label>
+                <input type="number" id="payoutAmount" min="0" step="any" required />
+              </div>
+              <div class="form-group">
+                <label for="payoutDate">التاريخ</label>
+                <input type="date" id="payoutDate" required />
+              </div>
+              <div class="form-group">
+                <label for="payoutNotes">ملاحظات</label>
+                <input type="text" id="payoutNotes" placeholder="سلفة أو توزيع أرباح..." />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">تسجيل الصرف</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="payoutsHistoryCard" class="card" style="margin-top:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>سجل صرف الأرباح</h2>
+            <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('payoutsHistoryCard')">طباعة</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>الشريك</th>
+                  <th>ملاحظات</th>
+                  <th>المبلغ</th>
+                  <th class="no-print">إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="payoutsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-partners-shares" class="sub-panel">
+        <div id="partnersSharesCard" class="card">
+          <div class="card-header-flex">
+            <h2>حصص الشركاء وتوزيع الأرباح</h2>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span class="badge" id="sharesSumBadge">مجموع النسب: 0%</span>
+              <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('partnersSharesCard')">طباعة</button>
+            </div>
+          </div>
+          <p class="kpi-sub" id="profitRuleSummary"></p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>الشريك</th>
+                  <th>النسبة</th>
+                  <th>نصيبه من الأرباح</th>
+                  <th>المسحوب</th>
+                  <th>المتبقي له</th>
+                  <th class="no-print">إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="partnersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-partners-statement" class="sub-panel">
+        <div id="partnerStatementCard" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <h2 id="partnerStatementTitle">كشف حساب شريك</h2>
+              <p id="partnerStatementMeta" class="kpi-sub"></p>
+            </div>
+            <div class="no-print" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="partnerStatementSelect" onchange="renderPartnerStatement(this.value)"></select>
+              <button type="button" class="btn btn-light btn-sm" onclick="printSection('partnerStatementCard')">طباعة</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>البيان / التفاصيل</th>
+                  <th>له / وارد</th>
+                  <th>عليه / منصرف</th>
+                </tr>
+              </thead>
+              <tbody id="partnerStatementTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-partners-dawer" class="sub-panel">
+        <div id="dawerSectionCard" class="card">
+          <div class="card-header-flex">
+            <div>
+              <h2>الأدوار وحساب الأيام</h2>
+              <p class="kpi-sub" id="dawerRuleInfo"></p>
+            </div>
+            <div class="no-print" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <label for="dawerStartDate" style="margin:0;font-weight:700;">بداية الأدوار:</label>
+              <input type="date" id="dawerStartDate" onchange="updateDawerStartDate(this.value)" style="width:auto;" />
+              <label for="dayShiftStart" style="margin:0;font-weight:700;">بداية النهار:</label>
+              <input type="time" id="dayShiftStart" onchange="updateShiftHours()" style="width:auto;" />
+              <label for="dayShiftEnd" style="margin:0;font-weight:700;">نهاية النهار:</label>
+              <input type="time" id="dayShiftEnd" onchange="updateShiftHours()" style="width:auto;" />
+              <select id="dawerBasis" onchange="renderDawerDaysAndSummary()" style="width:auto;">
+                <option value="cash">حسب المحصّل فعلياً</option>
+                <option value="total">حسب إجمالي مبيعات اليوم</option>
+              </select>
+              <button type="button" class="btn btn-light btn-sm" onclick="printSection('dawerSectionCard')">طباعة</button>
+            </div>
+          </div>
+
+          <div class="card no-print" style="margin-top:12px;background:var(--surface-alt,#f8fafc);border:1px dashed var(--border,#cbd5e1);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <strong>تخصيص أدوار أيام الدورة (تحديث فوري)</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-light btn-sm" onclick="addDawerCycleDay()">+ إضافة يوم للدورة</button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="removeSelectedCycleDay()">حذف اليوم المحدد</button>
+                <button type="button" class="btn btn-light btn-sm" onclick="resetDawerCycleFromShares()">توليد من النسب</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="cycleDaySelect">اختر يوم الدورة</label>
+                <select id="cycleDaySelect" onchange="loadCycleDayEditor()"></select>
+              </div>
+
+              <div class="form-group">
+                <label for="cycleDayType">نوع اليوم</label>
+                <select id="cycleDayType" onchange="toggleCycleDayTypeFields()">
+                  <option value="full">يوم كامل (1.0 يوم)</option>
+                  <option value="half">نصف يوم نهار + نصف يوم ليل (0.5 + 0.5)</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="cycleDayPartner">شريك اليوم / فترة النهار</label>
+                <select id="cycleDayPartner" onchange="saveCycleDayRole()"></select>
+              </div>
+
+              <div class="form-group" id="cycleNightPartnerGroup">
+                <label for="cycleNightPartner">شريك فترة الليل</label>
+                <select id="cycleNightPartner" onchange="saveCycleDayRole()"></select>
+              </div>
+            </div>
+
+            <p id="cycleDaySummaryText" class="kpi-sub" style="margin-top:6px;"></p>
+
+            <div class="table-wrap" style="margin-top:10px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>اليوم في الدورة</th>
+                    <th>توزيع اليوم / الفترات</th>
+                    <th class="no-print">ترتيب وتعديل</th>
+                  </tr>
+                </thead>
+                <tbody id="dawerCycleDaysListBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="dawerPartnersSummary" class="kpi-grid" style="margin-top:12px;"></div>
+
+          <div class="table-wrap" style="margin-top:14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>اليوم / الدورة</th>
+                  <th>صاحب اليوم / الفترة</th>
+                  <th>مبيعات اليوم</th>
+                  <th>المحصّل</th>
+                  <th>المصاريف</th>
+                  <th>الصافي</th>
+                </tr>
+              </thead>
+              <tbody id="dawerDaysTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- الإعدادات والنسخ -->
+    <section id="tab-settings" class="tab-content">
+      <div class="card">
+        <h2>إعدادات البئر والنظام</h2>
+        <form id="settingsForm" onsubmit="handleSettingsSubmit(event)">
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="settingWellName">اسم البئر / المشروع</label>
+              <input type="text" id="settingWellName" required />
+            </div>
+
+            <div class="form-group">
+              <label for="settingCurrency">العملة</label>
+              <input type="text" id="settingCurrency" required />
+            </div>
+
+            <div class="form-group">
+              <label for="settingProfitBasis">أساس احتساب الأرباح</label>
+              <select id="settingProfitBasis">
+                <option value="cash">المحصّل فعلياً (النقد الداخل - المصروفات التشغيلية)</option>
+                <option value="accrual">الاستحقاق الكامل (إجمالي المبيعات - المصروفات التشغيلية)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="settingReservePct">نسبة احتياطي الصيانة (%)</label>
+              <input type="number" id="settingReservePct" min="0" max="90" step="any" />
+            </div>
+
+            <div class="form-group">
+              <label for="settingDefaultTankerRate">التسعيرة الافتراضية للوايت</label>
+              <input type="number" id="settingDefaultTankerRate" min="0" step="any" />
+            </div>
+
+            <div class="form-group">
+              <label for="settingDefaultHourRate">التسعيرة الافتراضية للساعة</label>
+              <input type="number" id="settingDefaultHourRate" min="0" step="any" />
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">حفظ الإعدادات</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-top:14px;">
+        <h2>النسخ الاحتياطي وإدارة البيانات</h2>
+        <div class="form-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-light" onclick="exportBackup()">تصدير نسخة احتياطية (JSON)</button>
+          <label class="btn btn-light" style="margin:0;cursor:pointer;">
+            استعادة نسخة احتياطية
+            <input type="file" accept="application/json" style="display:none;" onchange="importBackup(event)" />
+          </label>
+          <button type="button" class="btn btn-danger" onclick="resetAllData()">تصفير جميع البيانات</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- مكتبات Firebase Compat للربط المباشر مع Realtime Database -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
