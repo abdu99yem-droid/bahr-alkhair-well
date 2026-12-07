@@ -1,6 +1,10 @@
 const STORAGE_KEY = "well_accounting_system_v1";
 const ROLE_STORAGE_KEY = "well_user_role_v1";
+const PARTNER_SESSION_KEY = "well_partner_session_v1";
+const AUTH_LOCKOUT_KEY = "well_auth_lockout_v1";
 const OPERATOR_PIN = "9988";
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 5 * 60 * 1000;
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyCeJm_8DOxAYgoT2xWoYFEF_AKfj3nwbac",
@@ -27,12 +31,16 @@ function diffDaysBetweenISO(startStr, targetStr) {
   return Math.floor((parseLocalDateUTC(targetStr) - parseLocalDateUTC(startStr)) / msPerDay);
 }
 
+function roundMoney2(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
 const DEFAULT_DATA = {
   settings: {
     wellName: "بئر الخير للمياه",
     currency: "ر.ي",
-    profitBasis: "cash", // "cash" المحصل فعلياً | "accrual" الاستحقاق الكامل
-    reservePct: 10, // نسبة احتياطي الصيانة %
+    profitBasis: "cash",
+    reservePct: 10,
     defaultTankerRate: 5000,
     defaultHourRate: 3000,
     dawerStartDate: todayISO(),
@@ -40,6 +48,7 @@ const DEFAULT_DATA = {
     dayShiftEnd: "18:00"
   },
   dawerCycleDays: [],
+  oilChangeLogs: [],
   customers: [
     { id: "c-cash", name: "عميل نقدي مباشر", phone: "" }
   ],
@@ -56,35 +65,371 @@ function deepClone(obj) {
 
 let state = loadState();
 let activePeriod = "all";
-let userRole = localStorage.getItem(ROLE_STORAGE_KEY) || "partner"; // "operator" أو "partner"
+let userRole = localStorage.getItem(ROLE_STORAGE_KEY) || "partner";
+let activePartnerId = sessionStorage.getItem(PARTNER_SESSION_KEY) || "";
 let dbRef = null;
+let authService = null;
+let recaptchaWidgetId = null;
 let isApplyingRemoteUpdate = false;
+
+function initFirebaseAuthService() {
+  if (typeof firebase === "undefined" || !firebase.apps.length || typeof firebase.auth !== "function") {
+    return null;
+  }
+  if (!authService) {
+    authService = firebase.auth();
+  }
+  return authService;
+}
+
+function normalizePhoneDigits(phoneStr) {
+  return String(phoneStr || "").replace(/\D/g, "");
+}
+
+function formatInternationalPhone(rawPhone) {
+  const clean = String(rawPhone || "").trim().replace(/\s+/g, "");
+  if (!clean) return "";
+  if (clean.startsWith("+")) return clean;
+  const digits = normalizePhoneDigits(clean);
+  if (digits.startsWith("00")) return "+" + digits.slice(2);
+  if (digits.startsWith("967")) return "+" + digits;
+  if (digits.startsWith("07") && digits.length === 10) return "+967" + digits.slice(1);
+  if (digits.startsWith("7") && digits.length === 9) return "+967" + digits;
+  return "+" + digits;
+}
+
+async function sha256Hex(plainText) {
+  const clean = String(plainText || "").trim();
+  if (!clean) return "";
+  if (window.crypto && window.crypto.subtle) {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(clean);
+    const hashBuffer = await window.crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(hashBuffer))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return clean;
+}
+
+function getLockoutState() {
+  try {
+    const raw = localStorage.getItem(AUTH_LOCKOUT_KEY);
+    if (!raw) return { failedCount: 0, lockUntil: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      failedCount: Number(parsed.failedCount) || 0,
+      lockUntil: Number(parsed.lockUntil) || 0
+    };
+  } catch {
+    return { failedCount: 0, lockUntil: 0 };
+  }
+}
+
+function saveLockoutState(st) {
+  localStorage.setItem(AUTH_LOCKOUT_KEY, JSON.stringify(st));
+}
+
+function checkIsLockedOut() {
+  const st = getLockoutState();
+  const now = Date.now();
+  if (st.lockUntil > now) {
+    const remainingSec = Math.ceil((st.lockUntil - now) / 1000);
+    showMessage(`تم إيقاف محاولات الدخول مؤقتاً بسبب تكرار الخطأ. حاول بعد ${remainingSec} ثانية.`, "error");
+    return true;
+  }
+  if (st.lockUntil > 0 && st.lockUntil <= now) {
+    saveLockoutState({ failedCount: 0, lockUntil: 0 });
+  }
+  return false;
+}
+
+function recordFailedLoginAttempt(customMsg = null) {
+  const st = getLockoutState();
+  const nextCount = st.failedCount + 1;
+  if (nextCount >= MAX_LOGIN_ATTEMPTS) {
+    saveLockoutState({
+      failedCount: 0,
+      lockUntil: Date.now() + LOCKOUT_DURATION_MS
+    });
+    showMessage("تم تجاوز الحد المسموح للمحاولات؛ تم القفل لمدة 5 دقائق.", "error");
+  } else {
+    saveLockoutState({ failedCount: nextCount, lockUntil: 0 });
+    showMessage(customMsg || `بيانات الدخول غير صحيحة (محاولة ${nextCount} من ${MAX_LOGIN_ATTEMPTS}).`, "error");
+  }
+}
+
+function clearLoginAttempts() {
+  saveLockoutState({ failedCount: 0, lockUntil: 0 });
+}
 
 function isOperator() {
   return userRole === "operator";
 }
 
+function getScopedPartnerId() {
+  if (isOperator()) return "";
+  if (activePartnerId && state.partners.some((p) => p.id === activePartnerId)) {
+    return activePartnerId;
+  }
+  return "";
+}
+
+function activatePartnerSession(partner, methodLabel = "") {
+  clearLoginAttempts();
+  userRole = "partner";
+  activePartnerId = partner.id;
+  localStorage.setItem(ROLE_STORAGE_KEY, "partner");
+  sessionStorage.setItem(PARTNER_SESSION_KEY, activePartnerId);
+  renderAll();
+  applyRolePermissionsUI();
+  showMessage(`تم الدخول إلى حساب الشريك: ${partner.name}${methodLabel ? " (" + methodLabel + ")" : ""}.`);
+}
+
+function findPartnerByName(nameInput) {
+  const clean = String(nameInput || "").trim().toLowerCase();
+  if (!clean) return null;
+  return state.partners.find((p) => String(p.name || "").trim().toLowerCase() === clean) || null;
+}
+
+async function loginPartnerWithPin() {
+  if (checkIsLockedOut()) return;
+  const partnerNameInput = prompt("أدخل اسم الشريك كاملاً:");
+  if (partnerNameInput === null) return;
+
+  const matchedPartner = findPartnerByName(partnerNameInput);
+  if (!matchedPartner || !matchedPartner.pinHash) {
+    recordFailedLoginAttempt();
+    return;
+  }
+
+  const enteredPin = prompt(`أدخل الرمز السري (PIN) الخاص بـ (${matchedPartner.name}):`);
+  if (enteredPin === null) return;
+
+  const enteredHash = await sha256Hex(enteredPin);
+  if (enteredHash !== matchedPartner.pinHash) {
+    recordFailedLoginAttempt();
+    return;
+  }
+
+  activatePartnerSession(matchedPartner, "رمز PIN");
+}
+
+async function loginPartnerWithGoogle() {
+  if (checkIsLockedOut()) return;
+  const auth = initFirebaseAuthService();
+  if (!auth) {
+    showMessage("خدمة مصادقة Google غير متاحة حالياً؛ استخدم رمز PIN أو رقم الهاتف.", "error");
+    return;
+  }
+
+  try {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    const result = await auth.signInWithPopup(provider);
+    const user = result.user;
+    const email = String(user?.email || "").trim().toLowerCase();
+    const uid = String(user?.uid || "").trim();
+
+    const matchedPartner = state.partners.find((p) => {
+      const pEmail = String(p.authEmail || "").trim().toLowerCase();
+      const pUid = String(p.googleUid || "").trim();
+      return (email && pEmail && pEmail === email) || (uid && pUid && pUid === uid);
+    });
+
+    if (!matchedPartner) {
+      recordFailedLoginAttempt("حساب Google هذا غير مربوط بأي شريك في النظام.");
+      return;
+    }
+
+    activatePartnerSession(matchedPartner, "حساب Google");
+  } catch {
+    showMessage("تعذر تسجيل الدخول عبر Google.", "error");
+  }
+}
+
+async function loginPartnerWithPhone() {
+  if (checkIsLockedOut()) return;
+  const auth = initFirebaseAuthService();
+  if (!auth) {
+    showMessage("خدمة مصادقة الهاتف غير متاحة حالياً؛ استخدم رمز PIN أو حساب Google.", "error");
+    return;
+  }
+
+  const rawPhone = prompt("أدخل رقم الهاتف المسجل للشريك (مثال: 77xxxxxxx أو +96777xxxxxxx):");
+  if (rawPhone === null) return;
+
+  const formattedPhone = formatInternationalPhone(rawPhone);
+  const inputDigits = normalizePhoneDigits(formattedPhone);
+
+  const matchedPartner = state.partners.find((p) => {
+    const savedDigits = normalizePhoneDigits(p.phone || "");
+    return savedDigits && (savedDigits === inputDigits || inputDigits.endsWith(savedDigits) || savedDigits.endsWith(inputDigits));
+  });
+
+  if (!matchedPartner) {
+    recordFailedLoginAttempt("رقم الهاتف غير مرتبط بأي شريك مسجل.");
+    return;
+  }
+
+  try {
+    let recaptchaContainer = document.getElementById("phoneRecaptchaContainer");
+    if (!recaptchaContainer) {
+      recaptchaContainer = document.createElement("div");
+      recaptchaContainer.id = "phoneRecaptchaContainer";
+      recaptchaContainer.style.display = "none";
+      document.body.appendChild(recaptchaContainer);
+    }
+
+    if (!recaptchaWidgetId) {
+      const verifier = new firebase.auth.RecaptchaVerifier("phoneRecaptchaContainer", {
+        size: "invisible"
+      });
+      recaptchaWidgetId = await verifier.render();
+      recaptchaContainer._verifier = verifier;
+    }
+
+    const confirmationResult = await auth.signInWithPhoneNumber(
+      formattedPhone,
+      recaptchaContainer._verifier
+    );
+    const code = prompt(`تم إرسال رمز التحقق إلى (${formattedPhone})، أدخل الرمز هنا:`);
+    if (code === null) return;
+
+    await confirmationResult.confirm(code.trim());
+    activatePartnerSession(matchedPartner, "رقم الهاتف");
+  } catch {
+    showMessage("تعذر إرسال أو تأكيد رمز التحقق للهاتف.", "error");
+  }
+}
+
+function promptPartnerLogin() {
+  if (checkIsLockedOut()) return;
+  if (!state.partners.length) {
+    showMessage("لا يوجد شركاء مسجلون في النظام.", "error");
+    return;
+  }
+
+  const choice = prompt(
+    "اختر طريقة الدخول لحساب الشريك (جميعها اختيارية):\n1 - رمز سري (PIN)\n2 - حساب Google\n3 - رقم الهاتف (SMS)",
+    "1"
+  );
+  if (choice === null) return;
+
+  const cleanChoice = choice.trim();
+  if (cleanChoice === "2" || cleanChoice.toLowerCase().includes("google")) {
+    loginPartnerWithGoogle();
+  } else if (cleanChoice === "3" || cleanChoice.includes("هاتف") || cleanChoice.includes("phone")) {
+    loginPartnerWithPhone();
+  } else {
+    loginPartnerWithPin();
+  }
+}
+
+function logoutPartnerSession() {
+  activePartnerId = "";
+  sessionStorage.removeItem(PARTNER_SESSION_KEY);
+  if (authService && typeof authService.signOut === "function") {
+    authService.signOut().catch(() => {});
+  }
+  if (!isOperator()) {
+    userRole = "partner";
+    localStorage.setItem(ROLE_STORAGE_KEY, "partner");
+  }
+  renderAll();
+  applyRolePermissionsUI();
+  showMessage("تم إغلاق جلسة الشريك.");
+}
+
+async function configurePartnerAuthOptions(partnerId) {
+  if (!isOperator()) {
+    showMessage("إعداد بيانات الدخول متاح للمشغّل فقط.", "error");
+    return;
+  }
+  const partner = state.partners.find((p) => p.id === partnerId);
+  if (!partner) return;
+
+  const choice = prompt(
+    `إعداد طرق الدخول الاختيارية للشريك (${partner.name}):\n1 - تعيين أو إلغاء رمز PIN\n2 - ربط بريد حساب Google\n3 - ربط رقم الهاتف`,
+    "1"
+  );
+  if (choice === null) return;
+
+  const sel = choice.trim();
+  if (sel === "2") {
+    const emailVal = prompt(
+      `أدخل بريد حساب Google الخاص بـ (${partner.name}) (اتركه فارغاً لإلغاء الربط):`,
+      partner.authEmail || ""
+    );
+    if (emailVal === null) return;
+    partner.authEmail = emailVal.trim().toLowerCase();
+    saveState();
+    renderAll();
+    showMessage(partner.authEmail ? "تم ربط حساب Google للشريك." : "تم إلغاء ربط حساب Google.");
+    return;
+  }
+
+  if (sel === "3") {
+    const phoneVal = prompt(
+      `أدخل رقم الهاتف الخاص بـ (${partner.name}) (اتركه فارغاً لإلغاء الربط):`,
+      partner.phone || ""
+    );
+    if (phoneVal === null) return;
+    partner.phone = phoneVal.trim();
+    saveState();
+    renderAll();
+    showMessage(partner.phone ? "تم ربط رقم الهاتف للشريك." : "تم إلغاء ربط رقم الهاتف.");
+    return;
+  }
+
+  const newPin = prompt(
+    `أدخل رمزاً سرياً جديداً (PIN) للشريك (${partner.name}) (اتركه فارغاً لإلغائه):`
+  );
+  if (newPin === null) return;
+  const trimmed = newPin.trim();
+  if (!trimmed) {
+    delete partner.pinHash;
+    delete partner.pin;
+  } else {
+    partner.pinHash = await sha256Hex(trimmed);
+    delete partner.pin;
+  }
+  saveState();
+  renderAll();
+  showMessage("تم تحديث إعداد رمز PIN للشريك.");
+}
+
 function setUserRole(role) {
+  if (checkIsLockedOut()) return;
+
   if (role === "operator") {
     const pin = prompt("أدخل رمز المشغّل لتفعيل صلاحية الإدخال والتعديل:");
     if (pin === null) return;
     if (pin.trim() !== OPERATOR_PIN) {
-      showMessage("رمز المشغّل غير صحيح.", "error");
+      recordFailedLoginAttempt();
       return;
     }
+    clearLoginAttempts();
     userRole = "operator";
+    activePartnerId = "";
+    sessionStorage.removeItem(PARTNER_SESSION_KEY);
     localStorage.setItem(ROLE_STORAGE_KEY, "operator");
+    renderAll();
+    applyRolePermissionsUI();
     showMessage("تم تفعيل وضع المشغّل (صلاحية كاملة).");
   } else {
     userRole = "partner";
+    activePartnerId = "";
+    sessionStorage.removeItem(PARTNER_SESSION_KEY);
     localStorage.setItem(ROLE_STORAGE_KEY, "partner");
-    showMessage("تم التبديل إلى وضع الشريك (عرض ومتابعة فورية).");
+    renderAll();
+    applyRolePermissionsUI();
+    showMessage("تم التحويل لوضع الشريك؛ اضغط (دخول شريك) واختر طريقة الدخول.");
   }
-  applyRolePermissionsUI();
 }
 
 function applyRolePermissionsUI() {
   const operatorMode = isOperator();
+  const scopedPartnerId = getScopedPartnerId();
 
   document.querySelectorAll("form").forEach((form) => {
     form.querySelectorAll("input, select, button").forEach((el) => {
@@ -100,12 +445,52 @@ function applyRolePermissionsUI() {
       txt.includes("دمج") ||
       txt.includes("تصفير") ||
       txt.includes("إضافة يوم") ||
-      txt.includes("توليد من النسب");
+      txt.includes("توليد من النسب") ||
+      txt.includes("اعتماد وترحيل") ||
+      txt.includes("طرق الدخول");
     if (isDestructiveOrEdit) {
       btn.disabled = !operatorMode;
       btn.style.opacity = operatorMode ? "1" : "0.5";
     }
   });
+
+  const settingsTabBtn = document.querySelector('.tab-btn[data-tab="settings"]');
+  const settingsTabSec = document.getElementById("tab-settings");
+  if (settingsTabBtn) settingsTabBtn.classList.toggle("hidden", !operatorMode);
+  if (settingsTabSec && !operatorMode && settingsTabSec.classList.contains("active")) {
+    switchTab("partners");
+  }
+
+  ["add", "payout", "shares"].forEach((sub) => {
+    const subBtn = document.querySelector(`.sub-nav[data-group="partners"] .sub-tab-btn[data-sub="${sub}"]`);
+    const subPanel = document.getElementById(`sub-partners-${sub}`);
+    if (subBtn) subBtn.classList.toggle("hidden", !operatorMode);
+    if (subPanel && !operatorMode && subPanel.classList.contains("active")) {
+      switchSubTab("partners", "statement");
+    }
+  });
+
+  ["cycle", "oil"].forEach((sub) => {
+    const subBtn = document.querySelector(`.sub-nav[data-group="dawer"] .sub-tab-btn[data-sub="${sub}"]`);
+    const subPanel = document.getElementById(`sub-dawer-${sub}`);
+    if (subBtn) subBtn.classList.toggle("hidden", !operatorMode);
+    if (subPanel && !operatorMode && subPanel.classList.contains("active")) {
+      switchSubTab("dawer", "summary");
+    }
+  });
+
+  const isDawerTabActive = document.getElementById("tab-dawer")?.classList.contains("active");
+  syncPartnersAndDawerVisibility(isDawerTabActive ? "dawer" : "shares");
+
+  const stmtSelect = document.getElementById("partnerStatementSelect");
+  if (stmtSelect) {
+    stmtSelect.classList.toggle("hidden", !operatorMode && Boolean(scopedPartnerId));
+  }
+
+  const dawerStmtSelect = document.getElementById("dawerPartnerStatementSelect");
+  if (dawerStmtSelect) {
+    dawerStmtSelect.classList.toggle("hidden", !operatorMode && Boolean(scopedPartnerId));
+  }
 
   renderRoleBadge();
 }
@@ -124,12 +509,30 @@ function renderRoleBadge() {
     headerInner.appendChild(badge);
   }
 
-  const label = isOperator() ? "الوضع الحالي: مشغّل (إدخال وتعديل)" : "الوضع الحالي: شريك (عرض فوري)";
-  const actionBtn = isOperator()
-    ? `<button type="button" class="btn btn-light btn-sm" onclick="setUserRole('partner')">تحويل لوضع الشريك</button>`
-    : `<button type="button" class="btn btn-primary btn-sm" onclick="setUserRole('operator')">دخول المشغّل</button>`;
+  if (isOperator()) {
+    badge.innerHTML = `
+      <span style="font-size:0.8rem;font-weight:700;">الوضع الحالي: مشغّل (إدخال وتعديل)</span>
+      <button type="button" class="btn btn-light btn-sm" onclick="setUserRole('partner')">تحويل لوضع الشريك</button>
+    `;
+    return;
+  }
 
-  badge.innerHTML = `<span style="font-size:0.8rem;font-weight:700;">${label}</span>${actionBtn}`;
+  const scopedId = getScopedPartnerId();
+  const currentPartner = state.partners.find((p) => p.id === scopedId);
+
+  if (currentPartner) {
+    badge.innerHTML = `
+      <span style="font-size:0.8rem;font-weight:700;">حساب الشريك: ${currentPartner.name}</span>
+      <button type="button" class="btn btn-light btn-sm" onclick="logoutPartnerSession()">خروج</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="setUserRole('operator')">دخول المشغّل</button>
+    `;
+  } else {
+    badge.innerHTML = `
+      <span style="font-size:0.8rem;font-weight:700;">وضع الشريك (مقفل)</span>
+      <button type="button" class="btn btn-light btn-sm" onclick="promptPartnerLogin()">دخول شريك</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="setUserRole('operator')">دخول المشغّل</button>
+    `;
+  }
 }
 
 function initRealtimeSync() {
@@ -139,6 +542,7 @@ function initRealtimeSync() {
   if (!firebase.apps.length) {
     firebase.initializeApp(FIREBASE_CONFIG);
   }
+  initFirebaseAuthService();
   dbRef = firebase.database().ref("well_accounting_state");
 
   dbRef.on("value", (snapshot) => {
@@ -150,6 +554,7 @@ function initRealtimeSync() {
       ...deepClone(DEFAULT_DATA),
       ...remoteData,
       dawerCycleDays: Array.isArray(remoteData.dawerCycleDays) ? remoteData.dawerCycleDays : [],
+      oilChangeLogs: Array.isArray(remoteData.oilChangeLogs) ? remoteData.oilChangeLogs : [],
       customers: Array.isArray(remoteData.customers) ? remoteData.customers : deepClone(DEFAULT_DATA.customers),
       sales: Array.isArray(remoteData.sales) ? remoteData.sales : [],
       expenses: Array.isArray(remoteData.expenses) ? remoteData.expenses : [],
@@ -178,13 +583,14 @@ function loadState() {
       ...deepClone(DEFAULT_DATA),
       ...parsed,
       dawerCycleDays: Array.isArray(parsed.dawerCycleDays) ? parsed.dawerCycleDays : [],
+      oilChangeLogs: Array.isArray(parsed.oilChangeLogs) ? parsed.oilChangeLogs : [],
       settings: {
         ...deepClone(DEFAULT_DATA.settings),
         dawerStartDate: todayISO(),
         ...(parsed.settings || {})
       }
     };
-  } catch (e) {
+  } catch {
     return deepClone(DEFAULT_DATA);
   }
 }
@@ -192,7 +598,7 @@ function loadState() {
 function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch (e) {
+  } catch {
     showMessage("تعذر حفظ البيانات في الذاكرة المحلية.", "error");
   }
 
@@ -303,6 +709,25 @@ function applyCycleDayDateToForms(dateStr) {
   populateAccountingPartnerSelects(dateStr, true);
 }
 
+function syncPartnersAndDawerVisibility(subName) {
+  const isDawerView = subName === "dawer";
+  const dawerTabSec = document.getElementById("tab-dawer");
+  const dawerBox = document.getElementById("dawerSystemContainer");
+  const dawerEditorCard = document.getElementById("dawerCycleEditorCard");
+  const dawerOilCard = document.getElementById("dawerOilCalcCard");
+
+  if (dawerTabSec) {
+    dawerTabSec.classList.toggle("active", isDawerView);
+  }
+  if (dawerBox) {
+    dawerBox.classList.toggle("hidden", !isDawerView);
+  }
+  if (isDawerView) {
+    if (dawerEditorCard) dawerEditorCard.classList.toggle("hidden", !isOperator());
+    if (dawerOilCard) dawerOilCard.classList.toggle("hidden", !isOperator());
+  }
+}
+
 function switchSubTab(groupName, subName) {
   const nav = document.querySelector(`.sub-nav[data-group="${groupName}"]`);
   if (nav) {
@@ -313,12 +738,22 @@ function switchSubTab(groupName, subName) {
   document.querySelectorAll(`[id^="sub-${groupName}-"]`).forEach((panel) => {
     panel.classList.toggle("active", panel.id === `sub-${groupName}-${subName}`);
   });
-  if (groupName === "partners" && subName === "dawer") {
-    populateAccountingPartnerSelects(todayISO(), false);
+  if (groupName === "partners") {
+    if (subName === "dawer") {
+      switchTab("dawer");
+      return;
+    }
+    syncPartnersAndDawerVisibility(subName);
+    if (subName === "statement") {
+      renderPartnerStatement();
+    }
+  }
+  if (groupName === "dawer") {
+    syncPartnersAndDawerVisibility("dawer");
     renderDawerSection();
   }
-  if (groupName === "partners" && subName === "statement") {
-    renderPartnerStatement();
+  if (groupName === "expenses" && subName === "form") {
+    toggleExpenseOilDistribution();
   }
   applyRolePermissionsUI();
 }
@@ -367,7 +802,7 @@ function printSection(cardId) {
   setTimeout(() => {
     try {
       window.print();
-    } catch (err) {
+    } catch {
       cleanup();
       openPrintableStatementWindow(targetCard);
     }
@@ -419,6 +854,12 @@ function formatMoney(num) {
   return `${formatted} ${state.settings.currency}`;
 }
 
+function formatHours(num) {
+  const val = Math.max(0, Number(num || 0));
+  const rounded = Math.round(val * 100) / 100;
+  return `${rounded.toLocaleString("en-US", { maximumFractionDigits: 2 })} ساعة`;
+}
+
 function isInPeriod(dateStr, period) {
   if (period === "all" || !dateStr) return true;
   const today = todayISO();
@@ -437,6 +878,11 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-content").forEach((sec) => {
     sec.classList.toggle("active", sec.id === `tab-${tabName}`);
   });
+  if (tabName === "dawer") {
+    syncPartnersAndDawerVisibility("dawer");
+    populateAccountingPartnerSelects(todayISO(), false);
+    renderDawerSection();
+  }
   renderAll();
 }
 
@@ -565,6 +1011,7 @@ function handleSaleSubmit(e) {
 
   let detailsText = "";
   let timeStartVal = "";
+  let hoursWorked = 0;
   if (mode === "tanker") {
     const liters = parseFloat(document.getElementById("tankerCapacityLiters").value) || 0;
     const count = parseFloat(document.getElementById("tankerCount").value) || 0;
@@ -578,6 +1025,7 @@ function handleSaleSubmit(e) {
     const endVal = document.getElementById("timeEnd")?.value || "";
     timeStartVal = startVal;
     const exactMinutes = getExactMinutesFromInputs();
+    hoursWorked = Math.round((exactMinutes / 60) * 100) / 100;
     const durationNum = formatDurationNumeric(exactMinutes);
     const rate = parseFloat(document.getElementById("hourRate").value) || 0;
     const timeInfo = startVal && endVal ? ` [من ${startVal} إلى ${endVal}]` : "";
@@ -591,6 +1039,7 @@ function handleSaleSubmit(e) {
     date: saleDate,
     time: timeStartVal || nowTime,
     mode,
+    hoursWorked,
     customerId,
     partnerId,
     detailsText,
@@ -621,6 +1070,97 @@ function deleteSale(id) {
   showMessage("تم حذف عملية البيع.");
 }
 
+function getExpenseOilPeriodBounds() {
+  const mode = document.getElementById("expenseOilPeriodMode")?.value || "since_last_oil";
+  let fromDate = null;
+  let toDate = document.getElementById("expenseOilTo")?.value || null;
+
+  if (mode === "custom_range") {
+    fromDate = document.getElementById("expenseOilFrom")?.value || null;
+  } else if (mode === "since_last_oil") {
+    const logs = Array.isArray(state.oilChangeLogs) ? state.oilChangeLogs : [];
+    if (logs.length > 0) {
+      const sortedLogs = [...logs].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+      fromDate = sortedLogs[0].date || null;
+    }
+  }
+  return { mode, fromDate, toDate };
+}
+
+function toggleExpenseOilCustomDates() {
+  const mode = document.getElementById("expenseOilPeriodMode")?.value || "since_last_oil";
+  document.getElementById("expenseOilCustomDatesRow")?.classList.toggle("hidden", mode !== "custom_range");
+}
+
+function toggleExpenseOilDistribution() {
+  const category = document.getElementById("expenseCategory")?.value || "";
+  const isOil = category === "زيوت ومستلزمات";
+  const box = document.getElementById("expenseOilBox");
+  const detailsArea = document.getElementById("expenseOilDetailsArea");
+  const partnerGroup = document.getElementById("expensePartnerGroup");
+  const distributeChecked = document.getElementById("expenseDistributeByHours")?.checked;
+
+  if (box) box.classList.toggle("hidden", !isOil);
+  if (detailsArea) detailsArea.classList.toggle("hidden", !(isOil && distributeChecked));
+  if (partnerGroup) partnerGroup.classList.toggle("hidden", isOil && distributeChecked);
+
+  if (isOil && distributeChecked) {
+    renderExpenseOilPreview();
+  }
+}
+
+function renderExpenseOilPreview() {
+  const previewBody = document.getElementById("expenseOilPreviewBody");
+  const totalBadge = document.getElementById("expenseOilTotalHoursBadge");
+  const rateInfo = document.getElementById("expenseOilRateInfo");
+  if (!previewBody) return;
+
+  if (!state.partners.length) {
+    previewBody.innerHTML = `<tr><td colspan="4">أضف الشركاء أولاً لحساب نصيب كل شريك بالساعة.</td></tr>`;
+    if (totalBadge) totalBadge.textContent = "إجمالي الساعات: 0 ساعة";
+    return;
+  }
+
+  const amount = Math.max(0, parseFloat(document.getElementById("expenseAmount")?.value) || 0);
+  const { mode, fromDate, toDate } = getExpenseOilPeriodBounds();
+
+  const rowsData = state.partners.map((p) => ({
+    partner: p,
+    hours: calculatePartnerHoursForOil(p.id, fromDate, toDate)
+  }));
+
+  const totalHours = Math.round(rowsData.reduce((sum, r) => sum + r.hours, 0) * 100) / 100;
+  const costPerHour = totalHours > 0 ? amount / totalHours : 0;
+
+  if (totalBadge) totalBadge.textContent = `إجمالي الساعات: ${formatHours(totalHours)}`;
+  if (rateInfo) {
+    const periodLabel =
+      mode === "custom_range"
+        ? `الفترة (${fromDate || "البداية"} إلى ${toDate || "اليوم"})`
+        : mode === "since_last_oil"
+          ? fromDate
+            ? `منذ آخر تغيير زيت (${fromDate})`
+            : "منذ بداية السجل"
+          : "كامل سجل الأدوار";
+    rateInfo.textContent = `${periodLabel} • تكلفة الساعة: ${formatMoney(costPerHour)}`;
+  }
+
+  previewBody.innerHTML = rowsData
+    .map((r) => {
+      const pct = totalHours > 0 ? Math.round((r.hours / totalHours) * 10000) / 100 : 0;
+      const shareCost = totalHours > 0 ? Math.round(((r.hours / totalHours) * amount) * 100) / 100 : 0;
+      return `
+        <tr>
+          <td><strong>${r.partner.name}</strong></td>
+          <td>${formatHours(r.hours)}</td>
+          <td>${pct}%</td>
+          <td class="text-danger"><strong>${formatMoney(shareCost)}</strong></td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
 function handleExpenseSubmit(e) {
   e.preventDefault();
   if (!isOperator()) {
@@ -633,21 +1173,113 @@ function handleExpenseSubmit(e) {
     return;
   }
 
+  const category = document.getElementById("expenseCategory").value;
+  const distributeByHours =
+    category === "زيوت ومستلزمات" &&
+    document.getElementById("expenseDistributeByHours")?.checked;
+  const expDate = document.getElementById("expenseDate").value || todayISO();
+  const source = document.getElementById("expenseSource").value;
+  const notes = document.getElementById("expenseNotes").value.trim();
   const nowTime = new Date().toTimeString().slice(0, 5);
+
+  if (distributeByHours) {
+    const { mode, fromDate, toDate } = getExpenseOilPeriodBounds();
+    const items = state.partners.map((p) => ({
+      partner: p,
+      hours: calculatePartnerHoursForOil(p.id, fromDate, toDate)
+    }));
+    const totalHours = Math.round(items.reduce((sum, it) => sum + it.hours, 0) * 100) / 100;
+
+    if (totalHours <= 0) {
+      showMessage("لا توجد ساعات تشغيل مسجلة للشركاء في هذه الفترة؛ ألغِ خيار التوزيع أو سجّل ساعات أولاً.", "error");
+      return;
+    }
+
+    const chargeTarget = document.getElementById("expenseOilChargeTarget")?.value || "expense_oil";
+    const costPerHour = Math.round((amount / totalHours) * 100) / 100;
+    let distributedSum = 0;
+
+    items.forEach((it, index) => {
+      if (it.hours <= 0) return;
+
+      let partnerShare = 0;
+      if (index === items.length - 1) {
+        partnerShare = Math.max(0, Math.round((amount - distributedSum) * 100) / 100);
+      } else {
+        partnerShare = Math.round(((it.hours / totalHours) * amount) * 100) / 100;
+        distributedSum += partnerShare;
+      }
+
+      if (partnerShare <= 0) return;
+
+      const desc = `تغيير زيت (${it.hours} ساعة من ${totalHours} ساعة)${notes ? " - " + notes : ""}`;
+
+      if (chargeTarget === "payout_oil") {
+        state.payouts.unshift({
+          id: "po-oil-" + Date.now() + "-" + index,
+          partnerId: it.partner.id,
+          date: expDate,
+          amount: partnerShare,
+          notes: desc
+        });
+      } else {
+        state.expenses.unshift({
+          id: "ex-oil-" + Date.now() + "-" + index,
+          date: expDate,
+          time: nowTime,
+          category: "زيوت ومستلزمات",
+          partnerId: it.partner.id,
+          source,
+          amount: partnerShare,
+          notes: desc
+        });
+      }
+    });
+
+    const periodDesc =
+      mode === "custom_range"
+        ? `${fromDate || "البداية"} إلى ${toDate || "اليوم"}`
+        : mode === "since_last_oil"
+          ? fromDate
+            ? `منذ ${fromDate}`
+            : "منذ البداية"
+          : "كامل السجل";
+
+    state.oilChangeLogs.unshift({
+      id: "oil-" + Date.now(),
+      date: expDate,
+      periodText: periodDesc,
+      totalHours,
+      costPerHour,
+      totalAmount: amount,
+      chargeTarget,
+      notes: notes || "توزيع من واجهة المصروفات"
+    });
+
+    saveState();
+    e.target.reset();
+    document.getElementById("expenseDate").value = todayISO();
+    toggleExpenseOilDistribution();
+    renderAll();
+    showMessage("تم حفظ مصروف الزيت وتوزيعه تلقائياً على الشركاء بحسب الساعات.");
+    return;
+  }
+
   state.expenses.unshift({
     id: "ex-" + Date.now(),
-    date: document.getElementById("expenseDate").value || todayISO(),
+    date: expDate,
     time: nowTime,
-    category: document.getElementById("expenseCategory").value,
+    category,
     partnerId: document.getElementById("expensePartner")?.value || "",
-    source: document.getElementById("expenseSource").value,
+    source,
     amount,
-    notes: document.getElementById("expenseNotes").value.trim()
+    notes
   });
 
   saveState();
   e.target.reset();
   document.getElementById("expenseDate").value = todayISO();
+  toggleExpenseOilDistribution();
   renderAll();
   showMessage("تم تسجيل المصروف بنجاح.");
 }
@@ -722,8 +1354,15 @@ function renderPaymentsTable() {
   const tbody = document.getElementById("paymentsTableBody");
   if (!tbody) return;
 
-  tbody.innerHTML = state.payments.length
+  const scopedPartnerId = getScopedPartnerId();
+  const visiblePayments = isOperator()
     ? state.payments
+    : scopedPartnerId
+      ? state.payments.filter((p) => p.partnerId === scopedPartnerId)
+      : [];
+
+  tbody.innerHTML = visiblePayments.length
+    ? visiblePayments
         .map((p) => {
           const cust = state.customers.find((c) => c.id === p.customerId);
           return `
@@ -737,12 +1376,17 @@ function renderPaymentsTable() {
         </tr>`;
         })
         .join("")
-    : `<tr><td colspan="6">لا توجد سندات قبض مسجلة.</td></tr>`;
+    : `<tr><td colspan="6">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض سنداتك." : "لا توجد سندات قبض مسجلة."}</td></tr>`;
 }
 
 function getCustomerSummary(customerId) {
-  const customerSales = state.sales.filter((s) => s.customerId === customerId);
-  const customerPayments = state.payments.filter((p) => p.customerId === customerId);
+  const scopedPartnerId = getScopedPartnerId();
+  const customerSales = state.sales.filter(
+    (s) => s.customerId === customerId && (isOperator() || (scopedPartnerId && s.partnerId === scopedPartnerId))
+  );
+  const customerPayments = state.payments.filter(
+    (p) => p.customerId === customerId && (isOperator() || (scopedPartnerId && p.partnerId === scopedPartnerId))
+  );
 
   const totalPurchases = customerSales.reduce((acc, s) => acc + s.total, 0);
   const paidAtSale = customerSales.reduce((acc, s) => acc + s.paidAmount, 0);
@@ -774,7 +1418,7 @@ function openStatement(customerId) {
     rows.push({
       date: p.date,
       type: "سند قبض / سداد",
-      details: p.notes || "سداد من الحساب",
+      details: p.notes || "سداد من حساب عميل",
       credit: p.amount,
       debit: 0
     });
@@ -1021,8 +1665,14 @@ function deletePartner(id) {
 
 function buildStatementSubjects() {
   const subjects = [];
+  const scopedPartnerId = getScopedPartnerId();
+  const visiblePartners = isOperator()
+    ? state.partners
+    : scopedPartnerId
+      ? state.partners.filter((p) => p.id === scopedPartnerId)
+      : [];
 
-  state.partners.forEach((p) => {
+  visiblePartners.forEach((p) => {
     const members = getPartnerMembers(p);
     const isMergedGroup = members.length > 1 || String(p.name || "").includes("+");
 
@@ -1076,7 +1726,7 @@ function buildStatementSubjects() {
 }
 
 function getSubjectAccountData(subject) {
-  const m = computeProfitMetrics("all");
+  const m = computeProfitMetrics("all", true);
   const partnerPool = Math.max(0, m.distributableProfit);
   const shareProfit = (partnerPool * (Number(subject.displayPct) || 0)) / 100;
 
@@ -1091,18 +1741,36 @@ function getSubjectAccountData(subject) {
   const directExpenses = state.expenses.filter((ex) => ex.partnerId === subject.partnerId);
   const directPayouts = state.payouts.filter((po) => po.partnerId === subject.partnerId);
 
+  const totalSalesValue = directSales.reduce((a, s) => a + (Number(s.total) || 0) * weight, 0);
+  const totalCashCollected =
+    directSales.reduce((a, s) => a + (Number(s.paidAmount) || 0) * weight, 0) +
+    directPayments.reduce((a, pm) => a + (Number(pm.amount) || 0) * weight, 0);
+  const totalRemainingCredit = Math.max(0, totalSalesValue - totalCashCollected);
+  const totalDirectExpenses = directExpenses.reduce((a, ex) => a + (Number(ex.amount) || 0) * weight, 0);
   const withdrawn = directPayouts.reduce((a, po) => a + (Number(po.amount) || 0) * weight, 0);
-  const netDue = shareProfit - withdrawn;
+
+  const netDirectSales = totalSalesValue - totalDirectExpenses - withdrawn;
+  const netDirectCash = netDirectSales - totalCashCollected;
+  const netProfitDue = shareProfit - withdrawn;
 
   const rows = [];
 
   directSales.forEach((s) => {
     const cust = state.customers.find((c) => c.id === s.customerId);
+    const saleTotal = (Number(s.total) || 0) * weight;
+    const salePaid = (Number(s.paidAmount) || 0) * weight;
+    const saleRem = (Number(s.remaining) || 0) * weight;
+
+    const paymentNote =
+      saleRem > 0
+        ? ` (إجمالي البيع: ${formatMoney(saleTotal)} • مدفوع: ${formatMoney(salePaid)} • متبقي آجل: ${formatMoney(saleRem)})`
+        : " (مدفوع نقداً بالكامل)";
+
     rows.push({
       date: s.date,
       type: `بيع (${s.mode === "tanker" ? "وايت" : "ساعة"})`,
-      details: `${cust ? cust.name + " - " : ""}${s.detailsText}${s.notes ? " - " + s.notes : ""}${pctTag}`,
-      credit: (Number(s.paidAmount) || 0) * weight,
+      details: `${cust ? cust.name + " - " : ""}${s.detailsText}${paymentNote}${s.notes ? " - " + s.notes : ""}${pctTag}`,
+      credit: saleTotal,
       debit: 0
     });
   });
@@ -1142,9 +1810,15 @@ function getSubjectAccountData(subject) {
 
   return {
     partner,
+    totalSalesValue,
+    totalCashCollected,
+    totalRemainingCredit,
+    totalDirectExpenses,
     shareProfit,
     withdrawn,
-    netDue,
+    netDirectCash,
+    netDirectSales,
+    netProfitDue,
     rows
   };
 }
@@ -1158,9 +1832,13 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
   const subjects = buildStatementSubjects();
 
   if (!subjects.length) {
-    if (selectEl) selectEl.innerHTML = `<option value="">-- أضف شريكاً أولاً --</option>`;
+    if (selectEl) selectEl.innerHTML = `<option value="">-- لا يوجد حساب متاح --</option>`;
     if (titleEl) titleEl.textContent = "كشف حساب شريك";
-    if (metaEl) metaEl.textContent = "لا يوجد شركاء مسجلون لعرض كشف حساب.";
+    if (metaEl) {
+      metaEl.textContent = !isOperator()
+        ? "الحساب مقفل: اضغط على (دخول شريك) في الأعلى لعرض كشف حسابك الخاص فقط."
+        : "لا يوجد شركاء مسجلون لعرض كشف حساب.";
+    }
     if (tbody) tbody.innerHTML = `<tr><td colspan="5">لا توجد بيانات متاحة.</td></tr>`;
     return;
   }
@@ -1201,7 +1879,7 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
       ? ` (نسبته ${Math.round(subject.weight * 10000) / 100}% من المدمج)`
       : "";
     metaEl.textContent =
-      `${state.settings.wellName}${shareNote} • حصة الربح المقدرة (${subject.displayPct}%): ${formatMoney(data.shareProfit)} • المسحوب/المصروف: ${formatMoney(data.withdrawn)} • المتبقي المستحق: ${formatMoney(data.netDue)}`;
+      `${state.settings.wellName}${shareNote} • إجمالي مبيعاته: ${formatMoney(data.totalSalesValue)} (محصّل: ${formatMoney(data.totalCashCollected)} | آجل متبقي: ${formatMoney(data.totalRemainingCredit)}) • مصروفاته: ${formatMoney(data.totalDirectExpenses)} • المسحوب: ${formatMoney(data.withdrawn)} • صافي حركته (بالمحصّل): ${formatMoney(data.netDirectCash)} • صافي حركته (بالمبيعات): ${formatMoney(data.netDirectSales)} • حصة الربح (${subject.displayPct}%): ${formatMoney(data.shareProfit)} (المتبقي من الربح: ${formatMoney(data.netProfitDue)})`;
   }
 
   if (tbody) {
@@ -1488,6 +2166,7 @@ function saveCycleDayRole() {
   loadCycleDayEditor();
   renderCycleDaysTable();
   renderDawerDaysAndSummary();
+  renderDawerPartnerStatement();
 }
 
 function renderCycleDaysTable() {
@@ -1609,14 +2288,518 @@ function resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses) {
   return dayInfo?.label || "-";
 }
 
+function extractSaleHours(sale) {
+  if (!sale || sale.mode !== "hour") return 0;
+  if (typeof sale.hoursWorked === "number" && !Number.isNaN(sale.hoursWorked) && sale.hoursWorked > 0) {
+    return sale.hoursWorked;
+  }
+  const txt = String(sale.detailsText || "");
+  const colonMatch = txt.match(/(\d+):(\d{2})/);
+  if (colonMatch) {
+    const h = parseInt(colonMatch[1], 10) || 0;
+    const m = parseInt(colonMatch[2], 10) || 0;
+    return h + m / 60;
+  }
+  const numMatch = txt.match(/(\d+(?:\.\d+)?)\s*(?:ساعة|×)?/);
+  if (numMatch) {
+    const val = parseFloat(numMatch[1]);
+    if (!Number.isNaN(val)) return val;
+  }
+  if (state.settings.defaultHourRate > 0 && sale.total > 0) {
+    return sale.total / state.settings.defaultHourRate;
+  }
+  return 0;
+}
+
+function getShiftDurationHours() {
+  const [sh, sm] = (state.settings.dayShiftStart || "06:00").split(":").map(Number);
+  const [eh, em] = (state.settings.dayShiftEnd || "18:00").split(":").map(Number);
+  const startMins = (sh || 6) * 60 + (sm || 0);
+  const endMins = (eh || 18) * 60 + (em || 0);
+  const diffMins = endMins > startMins ? endMins - startMins : 24 * 60 - Math.abs(endMins - startMins);
+  return Math.max(1, diffMins / 60);
+}
+
+function getOilPeriodBounds() {
+  const mode = document.getElementById("oilPeriodMode")?.value || "since_last_oil";
+  let fromDate = null;
+  let toDate = document.getElementById("oilPeriodTo")?.value || null;
+
+  if (mode === "custom_range") {
+    fromDate = document.getElementById("oilPeriodFrom")?.value || null;
+  } else if (mode === "since_last_oil") {
+    const logs = Array.isArray(state.oilChangeLogs) ? state.oilChangeLogs : [];
+    if (logs.length > 0) {
+      const sortedLogs = [...logs].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+      fromDate = sortedLogs[0].date || null;
+    }
+  }
+
+  return { mode, fromDate, toDate };
+}
+
+function isDateWithinBounds(dateStr, fromDate, toDate) {
+  if (!dateStr) return false;
+  if (fromDate && dateStr < fromDate) return false;
+  if (toDate && dateStr > toDate) return false;
+  return true;
+}
+
+function calculatePartnerHoursForOil(partnerId, fromDate, toDate) {
+  let hours = 0;
+
+  state.sales.forEach((s) => {
+    if (s.mode === "hour" && s.partnerId === partnerId && isDateWithinBounds(s.date, fromDate, toDate)) {
+      hours += extractSaleHours(s);
+    }
+  });
+
+  const days = buildDawerSchedule();
+  const datesSet = new Set();
+  state.sales.forEach((s) => s.date && datesSet.add(s.date));
+  state.expenses.forEach((ex) => ex.date && datesSet.add(ex.date));
+
+  const shiftHours = getShiftDurationHours();
+
+  datesSet.forEach((d) => {
+    if (!isDateWithinBounds(d, fromDate, toDate)) return;
+    const daySales = state.sales.filter((s) => s.date === d);
+    const dayExpenses = state.expenses.filter((ex) => ex.date === d);
+    const hasHourSalesForPartner = daySales.some((s) => s.mode === "hour" && s.partnerId === partnerId);
+    if (hasHourSalesForPartner) return;
+
+    const dayInfo = getDawerDayForDate(d, days);
+    if (!dayInfo || !Array.isArray(dayInfo.allocations)) return;
+
+    dayInfo.allocations.forEach((alloc) => {
+      if (alloc.partnerId === partnerId) {
+        const hasActivity = [...daySales, ...dayExpenses].some((it) => it.partnerId === partnerId);
+        if (hasActivity) {
+          hours += (Number(alloc.weight) || 1) * shiftHours;
+        }
+      }
+    });
+  });
+
+  return Math.round(hours * 100) / 100;
+}
+
+function toggleOilCustomDates() {
+  const mode = document.getElementById("oilPeriodMode")?.value || "since_last_oil";
+  document.getElementById("oilCustomDatesRow")?.classList.toggle("hidden", mode !== "custom_range");
+}
+
+function renderOilHoursDistribution() {
+  const previewBody = document.getElementById("oilHoursPreviewBody");
+  const totalHoursBadge = document.getElementById("oilTotalHoursBadge");
+  const rateInfoEl = document.getElementById("oilHoursRateInfo");
+  if (!previewBody) return;
+
+  if (!state.partners.length) {
+    previewBody.innerHTML = `<tr><td colspan="4">أضف الشركاء أولاً لحساب نصيب كل شريك بالساعة.</td></tr>`;
+    if (totalHoursBadge) totalHoursBadge.textContent = "إجمالي الساعات: 0 ساعة";
+    return;
+  }
+
+  const amount = Math.max(0, parseFloat(document.getElementById("oilChangeAmount")?.value) || 0);
+  const { mode, fromDate, toDate } = getOilPeriodBounds();
+
+  const rowsData = state.partners.map((p) => ({
+    partner: p,
+    hours: calculatePartnerHoursForOil(p.id, fromDate, toDate)
+  }));
+
+  const totalHours = Math.round(rowsData.reduce((sum, r) => sum + r.hours, 0) * 100) / 100;
+  const costPerHour = totalHours > 0 ? amount / totalHours : 0;
+
+  if (totalHoursBadge) {
+    totalHoursBadge.textContent = `إجمالي الساعات: ${formatHours(totalHours)}`;
+  }
+
+  if (rateInfoEl) {
+    const periodLabel =
+      mode === "custom_range"
+        ? `الفترة (${fromDate || "البداية"} إلى ${toDate || "اليوم"})`
+        : mode === "since_last_oil"
+          ? fromDate
+            ? `منذ آخر تغيير زيت (${fromDate})`
+            : "منذ بداية السجل (لا يوجد تغيير زيت سابق)"
+          : "كامل سجل الأدوار";
+    rateInfoEl.textContent =
+      `${periodLabel} • تكلفة الساعة الواحدة من الزيت: ${totalHours > 0 ? formatMoney(costPerHour) : formatMoney(0)}.`;
+  }
+
+  previewBody.innerHTML = rowsData
+    .map((r) => {
+      const pct = totalHours > 0 ? Math.round((r.hours / totalHours) * 10000) / 100 : 0;
+      const shareCost = totalHours > 0 ? Math.round(((r.hours / totalHours) * amount) * 100) / 100 : 0;
+
+      return `
+        <tr>
+          <td><strong>${r.partner.name}</strong></td>
+          <td>${formatHours(r.hours)}</td>
+          <td>${pct}%</td>
+          <td class="text-danger"><strong>${formatMoney(shareCost)}</strong></td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function applyOilCostByHours() {
+  if (!isOperator()) {
+    showMessage("صلاحية الترحيل متاحة للمشغّل فقط.", "error");
+    return;
+  }
+
+  const amount = Math.max(0, parseFloat(document.getElementById("oilChangeAmount")?.value) || 0);
+  if (amount <= 0) {
+    showMessage("يرجى إدخال إجمالي تكلفة تغيير الزيت أولاً.", "error");
+    return;
+  }
+
+  const { mode, fromDate, toDate } = getOilPeriodBounds();
+  const items = state.partners.map((p) => ({
+    partner: p,
+    hours: calculatePartnerHoursForOil(p.id, fromDate, toDate)
+  }));
+
+  const totalHours = Math.round(items.reduce((sum, it) => sum + it.hours, 0) * 100) / 100;
+  if (totalHours <= 0) {
+    showMessage("لا توجد ساعات تشغيل مسجلة للشركاء في الفترة المحددة لتوزيع التكلفة عليها.", "error");
+    return;
+  }
+
+  const oilDate = document.getElementById("oilChangeDate")?.value || todayISO();
+  const notes = (document.getElementById("oilChangeNotes")?.value || "").trim();
+  const chargeTarget = document.getElementById("oilChargeTarget")?.value || "expense_oil";
+  const nowTime = new Date().toTimeString().slice(0, 5);
+  const costPerHour = Math.round((amount / totalHours) * 100) / 100;
+
+  let distributedSum = 0;
+  items.forEach((it, index) => {
+    if (it.hours <= 0) return;
+
+    let partnerShare = 0;
+    if (index === items.length - 1) {
+      partnerShare = Math.max(0, Math.round((amount - distributedSum) * 100) / 100);
+    } else {
+      partnerShare = Math.round(((it.hours / totalHours) * amount) * 100) / 100;
+      distributedSum += partnerShare;
+    }
+
+    if (partnerShare <= 0) return;
+
+    const desc =
+      `تغيير زيت (${it.hours} ساعة من ${totalHours} ساعة)${notes ? " - " + notes : ""}`;
+
+    if (chargeTarget === "payout_oil") {
+      state.payouts.unshift({
+        id: "po-oil-" + Date.now() + "-" + index,
+        partnerId: it.partner.id,
+        date: oilDate,
+        amount: partnerShare,
+        notes: desc
+      });
+    } else {
+      state.expenses.unshift({
+        id: "ex-oil-" + Date.now() + "-" + index,
+        date: oilDate,
+        time: nowTime,
+        category: "زيوت ومستلزمات",
+        partnerId: it.partner.id,
+        source: "operating",
+        amount: partnerShare,
+        notes: desc
+      });
+    }
+  });
+
+  const periodDesc =
+    mode === "custom_range"
+      ? `${fromDate || "البداية"} إلى ${toDate || "اليوم"}`
+      : mode === "since_last_oil"
+        ? fromDate
+          ? `منذ ${fromDate}`
+          : "منذ البداية"
+        : "كامل السجل";
+
+  state.oilChangeLogs.unshift({
+    id: "oil-" + Date.now(),
+    date: oilDate,
+    periodText: periodDesc,
+    totalHours,
+    costPerHour,
+    totalAmount: amount,
+    chargeTarget,
+    notes: notes || "توزيع حسب الساعات"
+  });
+
+  saveState();
+  document.getElementById("oilChangeAmount").value = "";
+  document.getElementById("oilChangeNotes").value = "";
+  renderAll();
+  showMessage("تم توزيع تكلفة تغيير الزيت على الشركاء بحسب ساعات تشغيلهم وترحيلها بنجاح.");
+}
+
+function renderOilChangeLogs() {
+  const tbody = document.getElementById("oilChangeLogsBody");
+  if (!tbody) return;
+
+  const logs = Array.isArray(state.oilChangeLogs) ? state.oilChangeLogs : [];
+  if (!logs.length) {
+    tbody.innerHTML = `<tr><td colspan="6">لا توجد عمليات تغيير زيت مسجلة بعد.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = logs
+    .map(
+      (l) => `
+      <tr>
+        <td>${l.date}</td>
+        <td>${l.periodText || "-"}</td>
+        <td>${formatHours(l.totalHours)}</td>
+        <td>${formatMoney(l.costPerHour)}</td>
+        <td class="text-danger">${formatMoney(l.totalAmount)}</td>
+        <td>${l.notes || "-"}</td>
+      </tr>
+    `
+    )
+    .join("");
+}
+
+function getDawerPartnerStatementData(partnerId) {
+  const days = buildDawerSchedule();
+  const partner = state.partners.find((p) => p.id === partnerId);
+  if (!partner) {
+    return {
+      partner: null,
+      salesSum: 0,
+      cashSum: 0,
+      expensesSum: 0,
+      payoutsSum: 0,
+      netCash: 0,
+      netSales: 0,
+      rows: []
+    };
+  }
+
+  const datesSet = new Set();
+  state.sales.forEach((s) => s.date && datesSet.add(s.date));
+  state.expenses.forEach((ex) => ex.date && datesSet.add(ex.date));
+  state.payouts.forEach((po) => po.date && datesSet.add(po.date));
+
+  const sortedDates = Array.from(datesSet).sort();
+  const rows = [];
+
+  let salesSum = 0;
+  let cashSum = 0;
+  let expensesSum = 0;
+  let payoutsSum = 0;
+
+  sortedDates.forEach((d) => {
+    const dayInfo = getDawerDayForDate(d, days);
+    const cycleLabel = dayInfo
+      ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
+      : "-";
+
+    const alloc = Array.isArray(dayInfo?.allocations)
+      ? dayInfo.allocations.find((a) => a.partnerId === partnerId)
+      : null;
+
+    const daySales = state.sales.filter((s) => s.date === d);
+    const dayExpenses = state.expenses.filter((ex) => ex.date === d);
+
+    let partnerDaySales = 0;
+    let partnerDayCash = 0;
+    let partnerDayExp = 0;
+
+    if (dayInfo && !dayInfo.isShared && alloc) {
+      partnerDaySales = daySales.reduce((a, s) => a + (Number(s.total) || 0), 0);
+      partnerDayCash = daySales.reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
+      const unassignedExp = dayExpenses
+        .filter((ex) => !ex.partnerId)
+        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+      const directExp = dayExpenses
+        .filter((ex) => ex.partnerId === partnerId)
+        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+      partnerDayExp = unassignedExp + directExp;
+    } else if (dayInfo && dayInfo.isShared && alloc) {
+      const splitVal = (items, getVal) => {
+        let dayVal = 0;
+        let nightVal = 0;
+        let unshiftedVal = 0;
+        items.forEach((it) => {
+          const val = getVal(it);
+          const flag = isDayShiftTime(it.time);
+          if (flag === true) dayVal += val;
+          else if (flag === false) nightVal += val;
+          else unshiftedVal += val;
+        });
+        return alloc.shift === "night"
+          ? nightVal + unshiftedVal * 0.5
+          : dayVal + unshiftedVal * 0.5;
+      };
+
+      const unassignedExpList = dayExpenses.filter((ex) => !ex.partnerId);
+      const directExp = dayExpenses
+        .filter((ex) => ex.partnerId === partnerId)
+        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+
+      partnerDaySales = splitVal(daySales, (s) => Number(s.total) || 0);
+      partnerDayCash = splitVal(daySales, (s) => Number(s.paidAmount) || 0);
+      partnerDayExp = splitVal(unassignedExpList, (ex) => Number(ex.amount) || 0) + directExp;
+    } else {
+      partnerDaySales = daySales
+        .filter((s) => s.partnerId === partnerId)
+        .reduce((a, s) => a + (Number(s.total) || 0), 0);
+      partnerDayCash = daySales
+        .filter((s) => s.partnerId === partnerId)
+        .reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
+      partnerDayExp = dayExpenses
+        .filter((ex) => ex.partnerId === partnerId)
+        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+    }
+
+    partnerDaySales = roundMoney2(partnerDaySales);
+    partnerDayCash = roundMoney2(partnerDayCash);
+    partnerDayExp = roundMoney2(partnerDayExp);
+
+    if (partnerDaySales > 0 || partnerDayCash > 0 || partnerDayExp > 0) {
+      salesSum = roundMoney2(salesSum + partnerDaySales);
+      cashSum = roundMoney2(cashSum + partnerDayCash);
+      expensesSum = roundMoney2(expensesSum + partnerDayExp);
+
+      const shiftNote = alloc
+        ? alloc.shift === "day"
+          ? "وردية نهار (0.5)"
+          : alloc.shift === "night"
+            ? "وردية ليل (0.5)"
+            : "يوم كامل (1.0)"
+        : "حركة مرتبطة بالشريك";
+
+      const dayNetCash = roundMoney2(partnerDayCash - partnerDayExp);
+
+      rows.push({
+        date: d,
+        cycleLabel,
+        type: "حركة دور / وردية",
+        details: `${shiftNote} • مبيعات: ${formatMoney(partnerDaySales)} (محصّل: ${formatMoney(partnerDayCash)}) • مصروفات: ${formatMoney(partnerDayExp)} • صافي اليوم (بالمحصّل): ${formatMoney(dayNetCash)}`,
+        credit: partnerDayCash,
+        debit: partnerDayExp
+      });
+    }
+
+    const dayPayouts = state.payouts.filter((po) => po.date === d && po.partnerId === partnerId);
+    dayPayouts.forEach((po) => {
+      const amt = roundMoney2(po.amount);
+      payoutsSum = roundMoney2(payoutsSum + amt);
+      rows.push({
+        date: d,
+        cycleLabel,
+        type: "صرف / مسحوبات",
+        details: po.notes || "صرف مستحقات للشريك",
+        credit: 0,
+        debit: amt
+      });
+    });
+  });
+
+  const netCash = roundMoney2(cashSum - expensesSum - payoutsSum);
+  const netSales = roundMoney2(salesSum - expensesSum - payoutsSum);
+
+  return {
+    partner,
+    salesSum,
+    cashSum,
+    expensesSum,
+    payoutsSum,
+    netCash,
+    netSales,
+    rows
+  };
+}
+
+function renderDawerPartnerStatement(selectedPartnerId = null) {
+  const selectEl = document.getElementById("dawerPartnerStatementSelect");
+  const titleEl = document.getElementById("dawerPartnerStatementTitle");
+  const metaEl = document.getElementById("dawerPartnerStatementMeta");
+  const tbody = document.getElementById("dawerPartnerStatementTableBody");
+  if (!titleEl || !metaEl || !tbody) return;
+
+  const scopedPartnerId = getScopedPartnerId();
+  const visiblePartners = isOperator()
+    ? state.partners
+    : scopedPartnerId
+      ? state.partners.filter((p) => p.id === scopedPartnerId)
+      : [];
+
+  if (!visiblePartners.length) {
+    if (selectEl) selectEl.innerHTML = `<option value="">-- لا يوجد شريك متاح --</option>`;
+    titleEl.textContent = "كشف حساب شريك (نظام الأدوار)";
+    metaEl.textContent = !isOperator()
+      ? "الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص."
+      : "لا يوجد شركاء مسجلون.";
+    tbody.innerHTML = `<tr><td colspan="6">لا توجد بيانات متاحة.</td></tr>`;
+    return;
+  }
+
+  let resolvedId = selectedPartnerId;
+  if (!resolvedId && selectEl && selectEl.value && visiblePartners.some((p) => p.id === selectEl.value)) {
+    resolvedId = selectEl.value;
+  }
+  if (!resolvedId || !visiblePartners.some((p) => p.id === resolvedId)) {
+    resolvedId = visiblePartners[0].id;
+  }
+
+  if (selectEl) {
+    selectEl.innerHTML = visiblePartners
+      .map((p) => `<option value="${p.id}">${p.name} (${p.sharePct}%)</option>`)
+      .join("");
+    selectEl.value = resolvedId;
+    selectEl.classList.toggle("hidden", !isOperator() && Boolean(scopedPartnerId));
+  }
+
+  const data = getDawerPartnerStatementData(resolvedId);
+  if (!data.partner) return;
+
+  titleEl.textContent = `كشف حساب الأدوار: ${data.partner.name} (${data.partner.sharePct}%)`;
+  metaEl.innerHTML =
+    `${state.settings.wellName} • مبيعات الأدوار: <strong>${formatMoney(data.salesSum)}</strong> • المحصّل: <strong class="text-success">${formatMoney(data.cashSum)}</strong> • المصروفات: <strong class="text-danger">${formatMoney(data.expensesSum)}</strong> • المسحوبات: <strong class="text-warning">${formatMoney(data.payoutsSum)}</strong> • الصافي (بالمحصّل): <strong class="${data.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(data.netCash)}</strong> • الصافي (بالمبيعات): <strong class="${data.netSales >= 0 ? "text-success" : "text-danger"}">${formatMoney(data.netSales)}</strong>`;
+
+  tbody.innerHTML = data.rows.length
+    ? data.rows
+        .map(
+          (r) => `
+      <tr>
+        <td>${r.date}</td>
+        <td>${r.cycleLabel}</td>
+        <td>${r.type}</td>
+        <td>${r.details}</td>
+        <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
+        <td class="text-danger">${r.debit ? formatMoney(r.debit) : "-"}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6">لا توجد حركات أدوار مسجلة لهذا الشريك حتى الآن.</td></tr>`;
+}
+
 function renderDawerDaysAndSummary() {
   const days = buildDawerSchedule();
   const ruleInfo = document.getElementById("dawerRuleInfo");
   const summaryBox = document.getElementById("dawerPartnersSummary");
   const tbody = document.getElementById("dawerDaysTableBody");
+  const scopedPartnerId = getScopedPartnerId();
+
+  if (!isOperator() && !scopedPartnerId) {
+    if (ruleInfo) ruleInfo.textContent = "الحساب مقفل: سجّل الدخول كشريك لعرض جدول أدوارك الخاص فقط.";
+    if (summaryBox) summaryBox.innerHTML = "";
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7">يرجى تسجيل الدخول كشريك.</td></tr>`;
+    return;
+  }
 
   if (!state.partners.length) {
-    if (ruleInfo) ruleInfo.textContent = "أضف الشركاء أولاً من تبويب (إضافة شريك) لتوزيع أيام الدورة.";
+    if (ruleInfo) ruleInfo.textContent = "أضف الشركاء أولاً من تبويب (الشركاء والأرباح) لتوزيع أيام الدورة.";
     if (summaryBox) summaryBox.innerHTML = "";
     if (tbody) tbody.innerHTML = `<tr><td colspan="7">لا يوجد شركاء مسجلون.</td></tr>`;
     return;
@@ -1625,7 +2808,7 @@ function renderDawerDaysAndSummary() {
   const totalCycleDays = days.length || 1;
   if (ruleInfo) {
     ruleInfo.textContent =
-      `بداية الأدوار: ${state.settings.dawerStartDate || todayISO()} • إجمالي أيام الدورة: ${totalCycleDays} يوم (يرجع تلقائياً إلى اليوم 1 بعد انتهاء آخر يوم) • النهار (${state.settings.dayShiftStart || "06:00"} - ${state.settings.dayShiftEnd || "18:00"}).`;
+      `بداية الأدوار: ${state.settings.dawerStartDate || todayISO()} • إجمالي أيام الدورة: ${totalCycleDays} يوم • النهار (${state.settings.dayShiftStart || "06:00"} - ${state.settings.dayShiftEnd || "18:00"}).`;
   }
 
   const datesSet = new Set([state.settings.dawerStartDate || todayISO()]);
@@ -1638,19 +2821,29 @@ function renderDawerDaysAndSummary() {
   const partnerTotals = {};
   state.partners.forEach((p) => {
     const pct = Number(p.sharePct) || 0;
+    const withdrawn = state.payouts
+      .filter((po) => po.partnerId === p.id)
+      .reduce((acc, po) => acc + (Number(po.amount) || 0), 0);
+
     partnerTotals[p.id] = {
+      id: p.id,
       name: p.name,
       sharePct: pct,
       daysCount: pct / 10,
       salesTotal: 0,
       cashTotal: 0,
+      revenueTotal: 0,
       expensesTotal: 0,
-      netTotal: 0,
+      withdrawnTotal: withdrawn,
+      netSales: 0,
+      netCash: 0,
+      dueTotal: 0,
       netDays: 0
     };
   });
 
-  const dayRows = sortedDates.map((d) => {
+  const dayRows = [];
+  sortedDates.forEach((d) => {
     const dayInfo = getDawerDayForDate(d, days);
     const daySales = state.sales.filter((s) => s.date === d);
     const dayExpenses = state.expenses.filter((ex) => ex.date === d);
@@ -1658,7 +2851,7 @@ function renderDawerDaysAndSummary() {
     const salesSum = daySales.reduce((a, s) => a + s.total, 0);
     const cashSum = daySales.reduce((a, s) => a + s.paidAmount, 0);
     const expSum = dayExpenses.reduce((a, ex) => a + ex.amount, 0);
-    const netDay = salesSum - cashSum - expSum;
+    const netDay = (basis === "total" ? salesSum : cashSum) - expSum;
 
     if (dayInfo && Array.isArray(dayInfo.allocations)) {
       dayInfo.allocations.forEach((alloc) => {
@@ -1685,11 +2878,11 @@ function renderDawerDaysAndSummary() {
         const only = dayInfo.allocations[0];
         if (only && partnerTotals[only.partnerId]) {
           const totalPartnerExp = unassignedExpSum + (partnerDirectExp[only.partnerId] || 0);
-          const pNet = (basis === "total" ? salesSum : cashSum) - totalPartnerExp;
+          const dayRev = basis === "total" ? salesSum : cashSum;
           partnerTotals[only.partnerId].salesTotal += salesSum;
           partnerTotals[only.partnerId].cashTotal += cashSum;
+          partnerTotals[only.partnerId].revenueTotal += dayRev;
           partnerTotals[only.partnerId].expensesTotal += totalPartnerExp;
-          partnerTotals[only.partnerId].netTotal += pNet;
         }
       } else {
         const dayAlloc = dayInfo.allocations.find((a) => a.shift === "day");
@@ -1721,27 +2914,64 @@ function renderDawerDaysAndSummary() {
 
         if (dayAlloc && partnerTotals[dayAlloc.partnerId]) {
           const dExp = expSplit.forDay + (partnerDirectExp[dayAlloc.partnerId] || 0);
-          const dayNet = (basis === "total" ? salesSplit.forDay : cashSplit.forDay) - dExp;
+          const dRev = basis === "total" ? salesSplit.forDay : cashSplit.forDay;
           partnerTotals[dayAlloc.partnerId].salesTotal += salesSplit.forDay;
           partnerTotals[dayAlloc.partnerId].cashTotal += cashSplit.forDay;
+          partnerTotals[dayAlloc.partnerId].revenueTotal += dRev;
           partnerTotals[dayAlloc.partnerId].expensesTotal += dExp;
-          partnerTotals[dayAlloc.partnerId].netTotal += dayNet;
         }
         if (nightAlloc && partnerTotals[nightAlloc.partnerId]) {
           const nExp = expSplit.forNight + (partnerDirectExp[nightAlloc.partnerId] || 0);
-          const nightNet = (basis === "total" ? salesSplit.forNight : cashSplit.forNight) - nExp;
+          const nRev = basis === "total" ? salesSplit.forNight : cashSplit.forNight;
           partnerTotals[nightAlloc.partnerId].salesTotal += salesSplit.forNight;
           partnerTotals[nightAlloc.partnerId].cashTotal += cashSplit.forNight;
+          partnerTotals[nightAlloc.partnerId].revenueTotal += nRev;
           partnerTotals[nightAlloc.partnerId].expensesTotal += nExp;
-          partnerTotals[nightAlloc.partnerId].netTotal += nightNet;
         }
       }
+    }
+
+    dayExpenses.forEach((ex) => {
+      if (!ex.partnerId || !partnerTotals[ex.partnerId]) return;
+      const inAlloc = (dayInfo?.allocations || []).some((a) => a.partnerId === ex.partnerId);
+      if (!inAlloc) {
+        partnerTotals[ex.partnerId].expensesTotal += Number(ex.amount) || 0;
+      }
+    });
+
+    if (!isOperator() && scopedPartnerId) {
+      const involvesPartner =
+        (dayInfo?.allocations || []).some((a) => a.partnerId === scopedPartnerId) ||
+        daySales.some((s) => s.partnerId === scopedPartnerId) ||
+        dayExpenses.some((ex) => ex.partnerId === scopedPartnerId);
+      if (!involvesPartner) return;
+
+      const pSales = daySales.filter((s) => s.partnerId === scopedPartnerId);
+      const pExpenses = dayExpenses.filter((ex) => ex.partnerId === scopedPartnerId);
+      const pSalesSum = pSales.reduce((a, s) => a + s.total, 0);
+      const pCashSum = pSales.reduce((a, s) => a + s.paidAmount, 0);
+      const pExpSum = pExpenses.reduce((a, ex) => a + ex.amount, 0);
+      const pNet = (basis === "total" ? pSalesSum : pCashSum) - pExpSum;
+
+      const cycleBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})` : "-";
+      dayRows.push(`
+        <tr>
+          <td>${d}</td>
+          <td>${cycleBadge}</td>
+          <td><strong>${getPartnerName(scopedPartnerId)}</strong></td>
+          <td>${formatMoney(pSalesSum)}</td>
+          <td class="text-success">${formatMoney(pCashSum)}</td>
+          <td class="text-danger">${formatMoney(pExpSum)}</td>
+          <td class="${pNet >= 0 ? "text-info" : "text-danger"}">${formatMoney(pNet)}</td>
+        </tr>
+      `);
+      return;
     }
 
     const cycleBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})` : "-";
     const ownerLabel = resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses);
 
-    return `
+    dayRows.push(`
       <tr>
         <td>${d}</td>
         <td>${cycleBadge}</td>
@@ -1751,26 +2981,40 @@ function renderDawerDaysAndSummary() {
         <td class="text-danger">${formatMoney(expSum)}</td>
         <td class="${netDay >= 0 ? "text-info" : "text-danger"}">${formatMoney(netDay)}</td>
       </tr>
-    `;
+    `);
   });
 
+  Object.values(partnerTotals).forEach((pt) => {
+    const netSales = pt.salesTotal - pt.expensesTotal - pt.withdrawnTotal;
+    const netCash = pt.cashTotal - pt.expensesTotal - pt.withdrawnTotal;
+    pt.netSales = netSales;
+    pt.netCash = netCash;
+    pt.dueTotal = netSales;
+  });
+
+  const summaryList = isOperator()
+    ? Object.values(partnerTotals)
+    : Object.values(partnerTotals).filter((pt) => pt.id === scopedPartnerId);
+
   if (summaryBox) {
-    summaryBox.innerHTML = Object.values(partnerTotals)
+    summaryBox.innerHTML = summaryList
       .map(
         (pt) => `
       <div class="mini-stat" style="display:flex;flex-direction:column;gap:6px;padding:12px;border-radius:10px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <strong style="font-size:0.95rem;">${pt.name}</strong>
-          <span class="badge">${pt.sharePct}% • ${pt.daysCount} يوم/دورة</span>
+          <span class="badge">${pt.sharePct}% • ${pt.netDays} يوم</span>
         </div>
         <div style="font-size:0.85rem;line-height:1.6;">
           <div>المبيعات: <strong>${formatMoney(pt.salesTotal)}</strong></div>
           <div>المحصّل: <strong class="text-success">${formatMoney(pt.cashTotal)}</strong></div>
           <div>المصاريف: <strong class="text-danger">${formatMoney(pt.expensesTotal)}</strong></div>
+          <div>المسحوب: <strong class="text-warning">${formatMoney(pt.withdrawnTotal)}</strong></div>
+          <div>صافي (بالمحصّل): <strong class="${pt.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(pt.netCash)}</strong></div>
         </div>
-        <div style="border-top:1px dashed var(--border,#cbd5e1);padding-top:6px;">
-          <span>صافي أيامه: </span>
-          <strong>${pt.netDays} يوم</strong>
+        <div style="border-top:1px dashed var(--border,#cbd5e1);padding-top:6px;display:flex;justify-content:space-between;align-items:center;">
+          <span>المستحق له:</span>
+          <strong class="${pt.dueTotal >= 0 ? "text-success" : "text-danger"}" style="font-size:1rem;">${formatMoney(pt.dueTotal)}</strong>
         </div>
       </div>
     `
@@ -1779,7 +3023,9 @@ function renderDawerDaysAndSummary() {
   }
 
   if (tbody) {
-    tbody.innerHTML = dayRows.reverse().join("");
+    tbody.innerHTML = dayRows.length
+      ? dayRows.reverse().join("")
+      : `<tr><td colspan="7">لا توجد أيام مسجلة لهذا الحساب.</td></tr>`;
   }
 }
 
@@ -1792,6 +3038,11 @@ function renderDawerSection() {
   const shiftEndInput = document.getElementById("dayShiftEnd");
   if (shiftStartInput) shiftStartInput.value = state.settings.dayShiftStart || "06:00";
   if (shiftEndInput) shiftEndInput.value = state.settings.dayShiftEnd || "18:00";
+
+  const oilDateInput = document.getElementById("oilChangeDate");
+  if (oilDateInput && !oilDateInput.value) {
+    oilDateInput.value = todayISO();
+  }
 
   ensureCycleInitialized();
 
@@ -1824,13 +3075,25 @@ function renderDawerSection() {
 
   loadCycleDayEditor();
   renderCycleDaysTable();
+  renderOilHoursDistribution();
+  renderOilChangeLogs();
   renderDawerDaysAndSummary();
+  renderDawerPartnerStatement();
 }
 
-function computeProfitMetrics(period = "all") {
-  const salesInPeriod = state.sales.filter((s) => isInPeriod(s.date, period));
-  const paymentsInPeriod = state.payments.filter((p) => isInPeriod(p.date, period));
-  const expensesInPeriod = state.expenses.filter((ex) => isInPeriod(ex.date, period));
+function computeProfitMetrics(period = "all", forceGlobal = false) {
+  const scopedPartnerId = forceGlobal ? "" : getScopedPartnerId();
+  const useScoped = !isOperator() && !forceGlobal;
+
+  const salesInPeriod = state.sales.filter(
+    (s) => isInPeriod(s.date, period) && (!useScoped || (scopedPartnerId && s.partnerId === scopedPartnerId))
+  );
+  const paymentsInPeriod = state.payments.filter(
+    (p) => isInPeriod(p.date, period) && (!useScoped || (scopedPartnerId && p.partnerId === scopedPartnerId))
+  );
+  const expensesInPeriod = state.expenses.filter(
+    (ex) => isInPeriod(ex.date, period) && (!useScoped || (scopedPartnerId && ex.partnerId === scopedPartnerId))
+  );
 
   const totalSales = salesInPeriod.reduce((a, s) => a + s.total, 0);
   const tankerSales = salesInPeriod.filter((s) => s.mode === "tanker").reduce((a, s) => a + s.total, 0);
@@ -1855,7 +3118,16 @@ function computeProfitMetrics(period = "all") {
 
   const reservePct = Math.max(0, Math.min(90, parseFloat(state.settings.reservePct) || 0));
   const reserveAllocation = grossProfit > 0 ? (grossProfit * reservePct) / 100 : 0;
-  const distributableProfit = grossProfit - reserveAllocation;
+  let distributableProfit = grossProfit - reserveAllocation;
+
+  if (useScoped && scopedPartnerId) {
+    const globalMetrics = computeProfitMetrics(period, true);
+    const partnerObj = state.partners.find((p) => p.id === scopedPartnerId);
+    const pct = Number(partnerObj?.sharePct) || 0;
+    distributableProfit = (Math.max(0, globalMetrics.distributableProfit) * pct) / 100;
+  } else if (useScoped && !scopedPartnerId) {
+    distributableProfit = 0;
+  }
 
   const allGrossCash =
     state.sales.reduce((a, s) => a + s.paidAmount, 0) +
@@ -1865,12 +3137,11 @@ function computeProfitMetrics(period = "all") {
   const allReserveSpent = state.expenses
     .filter((ex) => ex.source === "reserve")
     .reduce((a, ex) => a + ex.amount, 0);
-  const reserveBalance = allReserveAllocated - allReserveSpent;
+  const reserveBalance = useScoped && !scopedPartnerId ? 0 : allReserveAllocated - allReserveSpent;
 
-  const totalDebts = state.customers.reduce(
-    (sum, c) => sum + getCustomerSummary(c.id).remainingDebt,
-    0
-  );
+  const totalDebts = useScoped && !scopedPartnerId
+    ? 0
+    : state.customers.reduce((sum, c) => sum + getCustomerSummary(c.id).remainingDebt, 0);
 
   return {
     totalSales,
@@ -1928,6 +3199,7 @@ function importBackup(event) {
         ...deepClone(DEFAULT_DATA),
         ...imported,
         dawerCycleDays: Array.isArray(imported.dawerCycleDays) ? imported.dawerCycleDays : [],
+        oilChangeLogs: Array.isArray(imported.oilChangeLogs) ? imported.oilChangeLogs : [],
         settings: {
           ...deepClone(DEFAULT_DATA.settings),
           dawerStartDate: todayISO(),
@@ -1958,6 +3230,13 @@ function resetAllData() {
 
 function renderDashboard() {
   const m = computeProfitMetrics(activePeriod);
+  const scopedPartnerId = getScopedPartnerId();
+
+  const profitLabel = document.getElementById("kpiProfitLabel");
+  if (profitLabel) {
+    profitLabel.textContent = !isOperator() ? "نصيبك المقدر من الأرباح" : "صافي الربح القابل للتوزيع";
+  }
+
   document.getElementById("kpiTotalSales").textContent = formatMoney(m.totalSales);
   document.getElementById("kpiSalesBreakdown").textContent =
     `وايت: ${formatMoney(m.tankerSales)} | ساعة: ${formatMoney(m.hourSales)}`;
@@ -1970,30 +3249,34 @@ function renderDashboard() {
   document.getElementById("kpiTotalDebts").textContent = formatMoney(m.totalDebts);
 
   const feed = [];
-  state.sales.filter((s) => isInPeriod(s.date, activePeriod)).forEach((s) => {
-    const cust = state.customers.find((c) => c.id === s.customerId);
-    feed.push({
-      date: s.date,
-      type: `بيع (${s.mode === "tanker" ? "وايت" : "ساعة"})`,
-      desc: `${cust ? cust.name : ""} - ${s.detailsText}`,
-      partner: getPartnerName(s.partnerId),
-      pay: s.remaining > 0 ? `مدفوع ${formatMoney(s.paidAmount)} / متبقي ${formatMoney(s.remaining)}` : "نقدي",
-      amount: s.total,
-      cls: "text-success"
+  state.sales
+    .filter((s) => isInPeriod(s.date, activePeriod) && (isOperator() || (scopedPartnerId && s.partnerId === scopedPartnerId)))
+    .forEach((s) => {
+      const cust = state.customers.find((c) => c.id === s.customerId);
+      feed.push({
+        date: s.date,
+        type: `بيع (${s.mode === "tanker" ? "وايت" : "ساعة"})`,
+        desc: `${cust ? cust.name : ""} - ${s.detailsText}`,
+        partner: getPartnerName(s.partnerId),
+        pay: s.remaining > 0 ? `مدفوع ${formatMoney(s.paidAmount)} / متبقي ${formatMoney(s.remaining)}` : "نقدي",
+        amount: s.total,
+        cls: "text-success"
+      });
     });
-  });
 
-  state.expenses.filter((ex) => isInPeriod(ex.date, activePeriod)).forEach((ex) => {
-    feed.push({
-      date: ex.date,
-      type: `مصروف (${ex.category})`,
-      desc: ex.notes || ex.category,
-      partner: getPartnerName(ex.partnerId),
-      pay: ex.source === "reserve" ? "احتياطي الصيانة" : "تشغيلي",
-      amount: -ex.amount,
-      cls: "text-danger"
+  state.expenses
+    .filter((ex) => isInPeriod(ex.date, activePeriod) && (isOperator() || (scopedPartnerId && ex.partnerId === scopedPartnerId)))
+    .forEach((ex) => {
+      feed.push({
+        date: ex.date,
+        type: `مصروف (${ex.category})`,
+        desc: ex.notes || ex.category,
+        partner: getPartnerName(ex.partnerId),
+        pay: ex.source === "reserve" ? "احتياطي الصيانة" : "تشغيلي",
+        amount: -ex.amount,
+        cls: "text-danger"
+      });
     });
-  });
 
   feed.sort((a, b) => b.date.localeCompare(a.date));
   document.getElementById("recentActivityBody").innerHTML = feed.slice(0, 10).length
@@ -2011,12 +3294,15 @@ function renderDashboard() {
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="6">لا توجد عمليات مسجلة بعد.</td></tr>`;
+    : `<tr><td colspan="6">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض عملياتك." : "لا توجد عمليات مسجلة بعد."}</td></tr>`;
 }
 
 function renderSalesTable() {
   const q = (document.getElementById("salesSearch")?.value || "").trim().toLowerCase();
+  const scopedPartnerId = getScopedPartnerId();
+
   const list = state.sales.filter((s) => {
+    if (!isOperator() && (!scopedPartnerId || s.partnerId !== scopedPartnerId)) return false;
     const cust = state.customers.find((c) => c.id === s.customerId);
     const partnerLabel = getPartnerName(s.partnerId);
     const hay = `${cust ? cust.name : ""} ${partnerLabel} ${s.detailsText} ${s.notes}`.toLowerCase();
@@ -2041,12 +3327,19 @@ function renderSalesTable() {
         </tr>`;
         })
         .join("")
-    : `<tr><td colspan="9">لا توجد مبيعات مسجلة.</td></tr>`;
+    : `<tr><td colspan="9">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض مبيعاتك." : "لا توجد مبيعات مسجلة."}</td></tr>`;
 }
 
 function renderExpensesTable() {
-  document.getElementById("expensesTableBody").innerHTML = state.expenses.length
+  const scopedPartnerId = getScopedPartnerId();
+  const visibleExpenses = isOperator()
     ? state.expenses
+    : scopedPartnerId
+      ? state.expenses.filter((ex) => ex.partnerId === scopedPartnerId)
+      : [];
+
+  document.getElementById("expensesTableBody").innerHTML = visibleExpenses.length
+    ? visibleExpenses
         .map(
           (ex) => `
       <tr>
@@ -2060,7 +3353,7 @@ function renderExpensesTable() {
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="7">لا توجد مصروفات مسجلة.</td></tr>`;
+    : `<tr><td colspan="7">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض مصروفاتك." : "لا توجد مصروفات مسجلة."}</td></tr>`;
 }
 
 function renderCustomersAndSelects() {
@@ -2127,13 +3420,20 @@ function renderPartnersSection() {
   document.getElementById("profitRuleSummary").textContent =
     `القاعدة النشطة: ${basisLabel} • نسبة احتياطي الصيانة المخصومة قبل التوزيع: ${state.settings.reservePct}%.`;
 
-  const m = computeProfitMetrics("all");
+  const m = computeProfitMetrics("all", true);
   const partnerPool = Math.max(0, m.distributableProfit);
 
   populateAccountingPartnerSelects(todayISO(), false);
 
-  document.getElementById("partnersTableBody").innerHTML = state.partners.length
+  const scopedPartnerId = getScopedPartnerId();
+  const visiblePartners = isOperator()
     ? state.partners
+    : scopedPartnerId
+      ? state.partners.filter((p) => p.id === scopedPartnerId)
+      : [];
+
+  document.getElementById("partnersTableBody").innerHTML = visiblePartners.length
+    ? visiblePartners
         .map((p) => {
           const pct = Number(p.sharePct) || 0;
           const shareProfit = (partnerPool * pct) / 100;
@@ -2154,9 +3454,15 @@ function renderPartnersSection() {
                 .join("")
             : "";
 
+          const authStatusTags = [];
+          if (p.pinHash) authStatusTags.push("PIN");
+          if (p.authEmail) authStatusTags.push("Google");
+          if (p.phone) authStatusTags.push("هاتف");
+          const authHint = authStatusTags.length ? ` [${authStatusTags.join("+")}]` : "";
+
           return `
         <tr>
-          <td>${p.name}</td>
+          <td>${p.name}${isOperator() ? authHint : ""}</td>
           <td>${pct}%</td>
           <td class="text-success">${formatMoney(shareProfit)}</td>
           <td class="text-warning">${formatMoney(withdrawn)}</td>
@@ -2165,6 +3471,7 @@ function renderPartnersSection() {
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button class="btn btn-light btn-sm" onclick="openPartnerStatement('${p.id}')">كشف حساب</button>
               ${memberButtons}
+              <button class="btn btn-light btn-sm" onclick="configurePartnerAuthOptions('${p.id}')">طرق الدخول</button>
               ${isMerged ? `<button class="btn btn-light btn-sm" onclick="editMergedMembersShares('${p.id}')">تعديل نسب المدمج</button>` : ""}
               <button class="btn btn-light btn-sm" onclick="editPartnerShare('${p.id}')">تعديل</button>
               ${canMerge ? `<button class="btn btn-light btn-sm" onclick="mergePartnerWith('${p.id}')">دمج</button>` : ""}
@@ -2174,10 +3481,16 @@ function renderPartnersSection() {
         </tr>`;
         })
         .join("")
-    : `<tr><td colspan="6">لم تتم إضافة شركاء بعد.</td></tr>`;
+    : `<tr><td colspan="6">${!isOperator() ? "سجّل الدخول كشريك لعرض حصتك." : "لم تتم إضافة شركاء بعد."}</td></tr>`;
 
-  document.getElementById("payoutsTableBody").innerHTML = state.payouts.length
+  const visiblePayouts = isOperator()
     ? state.payouts
+    : scopedPartnerId
+      ? state.payouts.filter((po) => po.partnerId === scopedPartnerId)
+      : [];
+
+  document.getElementById("payoutsTableBody").innerHTML = visiblePayouts.length
+    ? visiblePayouts
         .map((po) => {
           const partner = state.partners.find((p) => p.id === po.partnerId);
           return `
@@ -2213,12 +3526,13 @@ function renderAll() {
   renderExpensesTable();
   renderCustomersAndSelects();
   renderPartnersSection();
+  toggleExpenseOilDistribution();
   applyRolePermissionsUI();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   const today = todayISO();
-  ["saleDate", "expenseDate", "paymentDate", "payoutDate"].forEach((id) => {
+  ["saleDate", "expenseDate", "paymentDate", "payoutDate", "oilChangeDate"].forEach((id) => {
     const el = document.getElementById(id);
     if (el && !el.value) el.value = today;
   });
