@@ -702,11 +702,16 @@ function getDateForCycleDayIndex(dayIndex) {
 
 function applyCycleDayDateToForms(dateStr) {
   if (!dateStr) return;
-  ["saleDate", "expenseDate", "paymentDate", "payoutDate"].forEach((id) => {
+  ["saleDate", "expenseDate", "paymentDate", "payoutDate", "dawerSaleDate"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.value = dateStr;
   });
   populateAccountingPartnerSelects(dateStr, true);
+  const dawerPartnerSel = document.getElementById("dawerSalePartner");
+  const suggested = getSuggestedPartnerForDate(dateStr);
+  if (dawerPartnerSel && suggested) {
+    dawerPartnerSel.value = suggested;
+  }
 }
 
 function syncPartnersAndDawerVisibility(subName) {
@@ -750,7 +755,12 @@ function switchSubTab(groupName, subName) {
   }
   if (groupName === "dawer") {
     syncPartnersAndDawerVisibility("dawer");
-    renderDawerSection();
+    if (subName === "sales") {
+      populateDawerSaleSelects(true);
+      renderDawerSalesTable();
+    } else {
+      renderDawerSection();
+    }
   }
   if (groupName === "expenses" && subName === "form") {
     toggleExpenseOilDistribution();
@@ -881,6 +891,7 @@ function switchTab(tabName) {
   if (tabName === "dawer") {
     syncPartnersAndDawerVisibility("dawer");
     populateAccountingPartnerSelects(todayISO(), false);
+    populateDawerSaleSelects(false);
     renderDawerSection();
   }
   renderAll();
@@ -1068,6 +1079,274 @@ function deleteSale(id) {
   saveState();
   renderAll();
   showMessage("تم حذف عملية البيع.");
+}
+
+function populateDawerSaleSelects(forceSuggestedPartner = false) {
+  const dateEl = document.getElementById("dawerSaleDate");
+  const custEl = document.getElementById("dawerSaleCustomer");
+  const partnerEl = document.getElementById("dawerSalePartner");
+  const tankerRateEl = document.getElementById("dawerTankerRate");
+  const hourRateEl = document.getElementById("dawerHourRate");
+
+  if (dateEl && !dateEl.value) {
+    dateEl.value = todayISO();
+  }
+  const refDate = dateEl?.value || todayISO();
+
+  if (custEl) {
+    const prevCust = custEl.value;
+    custEl.innerHTML = state.customers
+      .map((c) => `<option value="${c.id}">${c.name}</option>`)
+      .join("");
+    if (prevCust && state.customers.some((c) => c.id === prevCust)) {
+      custEl.value = prevCust;
+    }
+  }
+
+  if (partnerEl) {
+    const prevPartner = partnerEl.value;
+    const suggested = getSuggestedPartnerForDate(refDate);
+    partnerEl.innerHTML = state.partners.length
+      ? `<option value="">-- بدون تحديد شريك --</option>` +
+        state.partners.map((p) => `<option value="${p.id}">${p.name} (${p.sharePct}%)</option>`).join("")
+      : `<option value="">-- أضف شريكاً أولاً --</option>`;
+
+    if (forceSuggestedPartner || !prevPartner) {
+      if (suggested) partnerEl.value = suggested;
+    } else if (state.partners.some((p) => p.id === prevPartner)) {
+      partnerEl.value = prevPartner;
+    } else if (suggested) {
+      partnerEl.value = suggested;
+    }
+  }
+
+  if (tankerRateEl && !tankerRateEl.value) {
+    tankerRateEl.value = state.settings.defaultTankerRate;
+  }
+  if (hourRateEl && !hourRateEl.value) {
+    hourRateEl.value = state.settings.defaultHourRate;
+  }
+
+  calculateDawerSaleTotal();
+}
+
+function syncDawerSalePartnerByDate() {
+  const dateVal = document.getElementById("dawerSaleDate")?.value || todayISO();
+  const partnerEl = document.getElementById("dawerSalePartner");
+  const suggested = getSuggestedPartnerForDate(dateVal);
+  if (partnerEl && suggested) {
+    partnerEl.value = suggested;
+  }
+}
+
+function toggleDawerSaleModeFields() {
+  const mode = document.getElementById("dawerSaleMode")?.value || "tanker";
+  document.getElementById("dawerTankerFields")?.classList.toggle("hidden", mode !== "tanker");
+  document.getElementById("dawerHourFields")?.classList.toggle("hidden", mode !== "hour");
+
+  if (mode === "tanker" && !document.getElementById("dawerTankerRate")?.value) {
+    document.getElementById("dawerTankerRate").value = state.settings.defaultTankerRate;
+  }
+  if (mode === "hour" && !document.getElementById("dawerHourRate")?.value) {
+    document.getElementById("dawerHourRate").value = state.settings.defaultHourRate;
+  }
+  calculateDawerSaleTotal();
+}
+
+function getDawerExactMinutesFromInputs() {
+  const startVal = document.getElementById("dawerTimeStart")?.value;
+  const endVal = document.getElementById("dawerTimeEnd")?.value;
+
+  if (startVal && endVal) {
+    const [sh, sm] = startVal.split(":").map(Number);
+    const [eh, em] = endVal.split(":").map(Number);
+
+    let startMinutes = sh * 60 + sm;
+    let endMinutes = eh * 60 + em;
+    if (endMinutes <= startMinutes) {
+      endMinutes += 24 * 60;
+    }
+    return endMinutes - startMinutes;
+  }
+
+  const raw = (document.getElementById("dawerHoursCount")?.value || "").trim();
+  if (!raw) return 0;
+
+  if (raw.includes(":")) {
+    const [hh, mm] = raw.split(":").map(Number);
+    return (hh || 0) * 60 + (mm || 0);
+  }
+
+  const num = parseFloat(raw);
+  return Number.isNaN(num) ? 0 : num * 60;
+}
+
+function calcDawerHoursFromTime() {
+  const startVal = document.getElementById("dawerTimeStart")?.value;
+  const endVal = document.getElementById("dawerTimeEnd")?.value;
+  if (!startVal || !endVal) return;
+
+  const exactMinutes = getDawerExactMinutesFromInputs();
+  document.getElementById("dawerHoursCount").value = formatDurationNumeric(exactMinutes);
+  calculateDawerSaleTotal();
+}
+
+function calculateDawerSaleTotal() {
+  const mode = document.getElementById("dawerSaleMode")?.value || "tanker";
+  let total = 0;
+
+  if (mode === "tanker") {
+    const liters = parseFloat(document.getElementById("dawerTankerCapacityLiters")?.value) || 0;
+    const count = parseFloat(document.getElementById("dawerTankerCount")?.value) || 0;
+    const rate = parseFloat(document.getElementById("dawerTankerRate")?.value) || 0;
+    const pricingMode = document.getElementById("dawerTankerPricingMode")?.value || "per_tanker";
+    total = pricingMode === "per_liter" ? liters * count * rate : count * rate;
+  } else {
+    const exactMinutes = getDawerExactMinutesFromInputs();
+    const rate = parseFloat(document.getElementById("dawerHourRate")?.value) || 0;
+    total = (exactMinutes / 60) * rate;
+  }
+
+  const totalEl = document.getElementById("dawerSaleTotal");
+  if (totalEl) {
+    totalEl.value = roundMoney2(total);
+  }
+}
+
+function toggleDawerPaidAmountField() {
+  const type = document.getElementById("dawerSalePaymentType")?.value || "cash";
+  document.getElementById("dawerPaidAmountGroup")?.classList.toggle("hidden", type !== "partial");
+}
+
+function handleDawerSaleSubmit(e) {
+  e.preventDefault();
+  if (!isOperator()) {
+    showMessage("صلاحية الإدخال متاحة للمشغّل فقط.", "error");
+    return;
+  }
+  calculateDawerSaleTotal();
+
+  const total = parseFloat(document.getElementById("dawerSaleTotal")?.value) || 0;
+  if (total <= 0) {
+    showMessage("يرجى إدخال الكمية والسعر بحيث يكون الإجمالي أكبر من صفر.", "error");
+    return;
+  }
+
+  const mode = document.getElementById("dawerSaleMode")?.value || "tanker";
+  const customerId = document.getElementById("dawerSaleCustomer")?.value || "c-cash";
+  const partnerId = document.getElementById("dawerSalePartner")?.value || "";
+  const paymentType = document.getElementById("dawerSalePaymentType")?.value || "cash";
+
+  let paidAmount = 0;
+  if (paymentType === "cash") paidAmount = total;
+  else if (paymentType === "credit") paidAmount = 0;
+  else paidAmount = Math.min(total, Math.max(0, parseFloat(document.getElementById("dawerSalePaidAmount")?.value) || 0));
+
+  const remaining = Math.max(0, roundMoney2(total - paidAmount));
+  if (remaining > 0 && customerId === "c-cash") {
+    showMessage("لا يمكن تسجيل بيع آجل أو متبقٍ على عميل نقدي مباشر؛ اختر عميلاً محدداً أو أضفه أولاً.", "error");
+    return;
+  }
+
+  let detailsText = "";
+  let timeStartVal = "";
+  let hoursWorked = 0;
+
+  if (mode === "tanker") {
+    const liters = parseFloat(document.getElementById("dawerTankerCapacityLiters")?.value) || 0;
+    const count = parseFloat(document.getElementById("dawerTankerCount")?.value) || 0;
+    const rate = parseFloat(document.getElementById("dawerTankerRate")?.value) || 0;
+    const pricingMode = document.getElementById("dawerTankerPricingMode")?.value || "per_tanker";
+    const capText = liters > 0 ? ` (${liters.toLocaleString("en-US")} لتر)` : "";
+    const unitText = pricingMode === "per_liter" ? "للتر" : "للوايت";
+    detailsText = `${count} وايت${capText} × ${rate} ${unitText}`;
+  } else {
+    const startVal = document.getElementById("dawerTimeStart")?.value || "";
+    const endVal = document.getElementById("dawerTimeEnd")?.value || "";
+    timeStartVal = startVal;
+    const exactMinutes = getDawerExactMinutesFromInputs();
+    hoursWorked = roundMoney2(exactMinutes / 60);
+    const durationNum = formatDurationNumeric(exactMinutes);
+    const rate = parseFloat(document.getElementById("dawerHourRate")?.value) || 0;
+    const timeInfo = startVal && endVal ? ` [من ${startVal} إلى ${endVal}]` : "";
+    detailsText = `${durationNum} × ${rate}${timeInfo}`;
+  }
+
+  const nowTime = new Date().toTimeString().slice(0, 5);
+  const saleDate = document.getElementById("dawerSaleDate")?.value || todayISO();
+
+  state.sales.unshift({
+    id: "s-" + Date.now(),
+    date: saleDate,
+    time: timeStartVal || nowTime,
+    mode,
+    hoursWorked,
+    customerId,
+    partnerId,
+    detailsText,
+    total,
+    paidAmount,
+    remaining,
+    notes: (document.getElementById("dawerSaleNotes")?.value || "").trim()
+  });
+
+  saveState();
+  e.target.reset();
+  document.getElementById("dawerSaleDate").value = saleDate;
+  document.getElementById("dawerTankerCount").value = 1;
+  document.getElementById("dawerTankerRate").value = state.settings.defaultTankerRate;
+  document.getElementById("dawerHourRate").value = state.settings.defaultHourRate;
+  toggleDawerSaleModeFields();
+  toggleDawerPaidAmountField();
+  populateDawerSaleSelects(true);
+  renderAll();
+  showMessage("تم حفظ عملية بيع الدور بنجاح.");
+}
+
+function renderDawerSalesTable() {
+  const tbody = document.getElementById("dawerSalesTableBody");
+  if (!tbody) return;
+
+  const q = (document.getElementById("dawerSalesSearch")?.value || "").trim().toLowerCase();
+  const scopedPartnerId = getScopedPartnerId();
+  const days = buildDawerSchedule();
+
+  const list = state.sales.filter((s) => {
+    if (!isOperator() && (!scopedPartnerId || s.partnerId !== scopedPartnerId)) return false;
+    const dayInfo = getDawerDayForDate(s.date, days);
+    const cycleLabel = dayInfo
+      ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
+      : "";
+    const cust = state.customers.find((c) => c.id === s.customerId);
+    const partnerLabel = getPartnerName(s.partnerId);
+    const hay = `${cycleLabel} ${cust ? cust.name : ""} ${partnerLabel} ${s.detailsText} ${s.notes || ""}`.toLowerCase();
+    return !q || hay.includes(q);
+  });
+
+  tbody.innerHTML = list.length
+    ? list
+        .map((s) => {
+          const dayInfo = getDawerDayForDate(s.date, days);
+          const cycleLabel = dayInfo
+            ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
+            : "-";
+          const cust = state.customers.find((c) => c.id === s.customerId);
+          return `
+        <tr>
+          <td>${s.date}</td>
+          <td>${cycleLabel}</td>
+          <td>${s.mode === "tanker" ? "وايت" : "ساعة"}</td>
+          <td>${cust ? cust.name : "-"}</td>
+          <td>${getPartnerName(s.partnerId)}</td>
+          <td>${s.detailsText}</td>
+          <td>${formatMoney(s.total)}</td>
+          <td class="text-success">${formatMoney(s.paidAmount)}</td>
+          <td class="${s.remaining > 0 ? "text-warning" : ""}">${formatMoney(s.remaining)}</td>
+          <td class="no-print"><button class="btn btn-danger btn-sm" onclick="deleteSale('${s.id}')">حذف</button></td>
+        </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="10">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض مبيعات أدوارك." : "لا توجد مبيعات أدوار مسجلة."}</td></tr>`;
 }
 
 function getExpenseOilPeriodBounds() {
@@ -3077,6 +3356,8 @@ function renderDawerSection() {
   renderCycleDaysTable();
   renderOilHoursDistribution();
   renderOilChangeLogs();
+  populateDawerSaleSelects(false);
+  renderDawerSalesTable();
   renderDawerDaysAndSummary();
   renderDawerPartnerStatement();
 }
@@ -3523,6 +3804,7 @@ function renderAll() {
   document.title = state.settings.wellName;
   renderDashboard();
   renderSalesTable();
+  renderDawerSalesTable();
   renderExpensesTable();
   renderCustomersAndSelects();
   renderPartnersSection();
@@ -3532,16 +3814,22 @@ function renderAll() {
 
 document.addEventListener("DOMContentLoaded", () => {
   const today = todayISO();
-  ["saleDate", "expenseDate", "paymentDate", "payoutDate", "oilChangeDate"].forEach((id) => {
+  ["saleDate", "expenseDate", "paymentDate", "payoutDate", "oilChangeDate", "dawerSaleDate"].forEach((id) => {
     const el = document.getElementById(id);
     if (el && !el.value) el.value = today;
   });
   document.getElementById("tankerRate").value = state.settings.defaultTankerRate;
   document.getElementById("hourRate").value = state.settings.defaultHourRate;
+  const dawerTankerRateEl = document.getElementById("dawerTankerRate");
+  const dawerHourRateEl = document.getElementById("dawerHourRate");
+  if (dawerTankerRateEl) dawerTankerRateEl.value = state.settings.defaultTankerRate;
+  if (dawerHourRateEl) dawerHourRateEl.value = state.settings.defaultHourRate;
   calculateSaleTotal();
+  calculateDawerSaleTotal();
   populateSettingsForm();
   renderAll();
   populateAccountingPartnerSelects(today, true);
+  populateDawerSaleSelects(true);
   applyRolePermissionsUI();
   initRealtimeSync();
 });
