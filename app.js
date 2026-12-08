@@ -175,6 +175,10 @@ function getScopedPartnerId() {
   return "";
 }
 
+function canViewSensitiveAccountingData() {
+  return isOperator() || Boolean(getScopedPartnerId());
+}
+
 function activatePartnerSession(partner, methodLabel = "") {
   clearLoginAttempts();
   userRole = "partner";
@@ -566,9 +570,14 @@ function initRealtimeSync() {
         ...(remoteData.settings || {})
       }
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    populateSettingsForm();
-    renderAll();
+
+    if (canViewSensitiveAccountingData()) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      populateSettingsForm();
+      renderAll();
+    } else {
+      renderRoleBadge();
+    }
     applyRolePermissionsUI();
     isApplyingRemoteUpdate = false;
   });
@@ -596,6 +605,7 @@ function loadState() {
 }
 
 function saveState() {
+  if (!isOperator()) return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
@@ -3516,6 +3526,34 @@ function importBackup(event) {
   };
   reader.readAsText(file);
   event.target.value = "";
+}
+
+function resetTransactionsKeepPartners() {
+  if (!isOperator()) {
+    showMessage("تصفير الحركات متاح للمشغّل فقط.", "error");
+    return;
+  }
+  if (
+    !confirm(
+      "سيتم حذف جميع المبيعات والمصروفات والسندات والمسحوبات وسجلات الزيت، مع الإبقاء على الشركاء ونسبهم والعملاء وإعدادات الدورة. هل أنت متأكد؟"
+    )
+  ) {
+    return;
+  }
+
+  state.sales = [];
+  state.expenses = [];
+  state.payments = [];
+  state.payouts = [];
+  state.oilChangeLogs = [];
+
+  if (!Array.isArray(state.customers) || state.customers.length === 0) {
+    state.customers = [{ id: "c-cash", name: "عميل نقدي مباشر", phone: "" }];
+  }
+
+  saveState();
+  renderAll();
+  showMessage("تم تصفير جميع الحركات التجريبية بنجاح مع الإبقاء على الشركاء.");
 }
 
 function resetAllData() {
