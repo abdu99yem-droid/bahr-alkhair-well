@@ -2542,29 +2542,48 @@ function getDawerDayForDate(dateStr, days) {
   };
 }
 
+function formatCompactPartnerDisplay(partnerId) {
+  const fullName = getPartnerName(partnerId);
+  if (!fullName || fullName === "-") return "-";
+  return fullName.split("+")[0].trim() || fullName;
+}
+
 function resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses) {
-  const latestItem = [...daySales, ...dayExpenses].find(
-    (it) => it.partnerId && state.partners.some((p) => p.id === it.partnerId)
-  );
-  if (latestItem) {
-    return getPartnerName(latestItem.partnerId);
+  if (dayInfo && dayInfo.isShared && Array.isArray(dayInfo.allocations) && dayInfo.allocations.length > 1) {
+    const dayAlloc = dayInfo.allocations.find((a) => a.shift === "day");
+    const nightAlloc = dayInfo.allocations.find((a) => a.shift === "night");
+    const dayName = dayAlloc ? formatCompactPartnerDisplay(dayAlloc.partnerId) : "-";
+    const nightName = nightAlloc ? formatCompactPartnerDisplay(nightAlloc.partnerId) : "-";
+    return `<div><strong>نهار:</strong> ${dayName}</div><div><strong>ليل:</strong> ${nightName}</div>`;
   }
 
-  if (dayInfo && Array.isArray(dayInfo.allocations) && dayInfo.allocations.length) {
-    if (dayInfo.isShared && dayInfo.allocations.length > 1) {
-      const nowTime = new Date().toTimeString().slice(0, 5);
-      const isDay = isDayShiftTime(nowTime);
-      if (isDay === false) {
-        const nightAlloc = dayInfo.allocations.find((a) => a.shift === "night");
-        if (nightAlloc) return getPartnerName(nightAlloc.partnerId);
-      }
-      const dayAlloc = dayInfo.allocations.find((a) => a.shift === "day");
-      if (dayAlloc) return getPartnerName(dayAlloc.partnerId);
+  if (dayInfo && Array.isArray(dayInfo.allocations) && dayInfo.allocations.length === 1) {
+    const soloName = formatCompactPartnerDisplay(dayInfo.allocations[0].partnerId);
+    return `<div><strong>يوم كامل:</strong> ${soloName}</div>`;
+  }
+
+  const activePartnerIds = [];
+  [...daySales, ...dayExpenses].forEach((it) => {
+    if (
+      it.partnerId &&
+      state.partners.some((p) => p.id === it.partnerId) &&
+      !activePartnerIds.includes(it.partnerId)
+    ) {
+      activePartnerIds.push(it.partnerId);
     }
-    return getPartnerName(dayInfo.allocations[0].partnerId);
+  });
+
+  if (activePartnerIds.length > 1) {
+    return activePartnerIds
+      .map((id) => `• ${formatCompactPartnerDisplay(id)}`)
+      .join("<br>");
   }
 
-  return dayInfo?.label || "-";
+  if (activePartnerIds.length === 1) {
+    return formatCompactPartnerDisplay(activePartnerIds[0]);
+  }
+
+  return dayInfo?.label ? formatCompactPartnerDisplay(dayInfo.allocations?.[0]?.partnerId) || dayInfo.label : "-";
 }
 
 function extractSaleHours(sale) {
