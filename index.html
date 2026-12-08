@@ -583,6 +583,7 @@
         <button type="button" class="sub-tab-btn" data-sub="cycle" onclick="switchSubTab('dawer', 'cycle')">إعداد الدورة والورديات</button>
         <button type="button" class="sub-tab-btn" data-sub="oil" onclick="switchSubTab('dawer', 'oil')">توزيع الزيوت</button>
         <button type="button" class="sub-tab-btn" data-sub="days" onclick="switchSubTab('dawer', 'days')">سجل الأيام</button>
+        <button type="button" class="sub-tab-btn" data-sub="sales" onclick="switchSubTab('dawer', 'sales')">مبيعات الأدوار</button>
         <button type="button" class="sub-tab-btn" data-sub="statement" onclick="switchSubTab('dawer', 'statement')">كشف حساب الشريك</button>
       </div>
 
@@ -782,6 +783,133 @@
                   </tr>
                 </thead>
                 <tbody id="dawerDaysTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-dawer-sales" class="sub-panel">
+          <div class="card" id="dawerSalesFormCard">
+            <div class="card-header">
+              <h2>تسجيل مبيعات الدور / الوردية</h2>
+              <button type="button" class="btn btn-light btn-sm no-print" onclick="printSection('dawerSalesCard')">طباعة السجل</button>
+            </div>
+
+            <form id="dawerSaleForm" onsubmit="handleDawerSaleSubmit(event)">
+              <div class="form-grid">
+                <label>
+                  التاريخ:
+                  <input type="date" id="dawerSaleDate" onchange="syncDawerSalePartnerByDate()" required />
+                </label>
+                <label>
+                  نوع البيع:
+                  <select id="dawerSaleMode" onchange="toggleDawerSaleModeFields()">
+                    <option value="tanker">وايت</option>
+                    <option value="hour">ساعة</option>
+                  </select>
+                </label>
+                <label>
+                  العميل:
+                  <select id="dawerSaleCustomer"></select>
+                </label>
+                <label>
+                  شريك الدور / الوردية:
+                  <select id="dawerSalePartner"></select>
+                </label>
+              </div>
+
+              <div id="dawerTankerFields" class="form-grid" style="margin-top:10px;">
+                <label>
+                  سعة الوايت (لتر):
+                  <input type="number" step="0.01" min="0" id="dawerTankerCapacityLiters" oninput="calculateDawerSaleTotal()" />
+                </label>
+                <label>
+                  عدد الوايتات:
+                  <input type="number" step="0.01" min="0" id="dawerTankerCount" value="1" oninput="calculateDawerSaleTotal()" />
+                </label>
+                <label>
+                  طريقة التسعير:
+                  <select id="dawerTankerPricingMode" onchange="calculateDawerSaleTotal()">
+                    <option value="per_tanker">سعر للوايت</option>
+                    <option value="per_liter">سعر للتر</option>
+                  </select>
+                </label>
+                <label>
+                  السعر:
+                  <input type="number" step="0.01" min="0" id="dawerTankerRate" oninput="calculateDawerSaleTotal()" />
+                </label>
+              </div>
+
+              <div id="dawerHourFields" class="form-grid hidden" style="margin-top:10px;">
+                <label>
+                  من الساعة:
+                  <input type="time" id="dawerTimeStart" onchange="calcDawerHoursFromTime()" />
+                </label>
+                <label>
+                  إلى الساعة:
+                  <input type="time" id="dawerTimeEnd" onchange="calcDawerHoursFromTime()" />
+                </label>
+                <label>
+                  عدد الساعات (س:د أو رقم):
+                  <input type="text" id="dawerHoursCount" oninput="calculateDawerSaleTotal()" />
+                </label>
+                <label>
+                  سعر الساعة:
+                  <input type="number" step="0.01" min="0" id="dawerHourRate" oninput="calculateDawerSaleTotal()" />
+                </label>
+              </div>
+
+              <div class="form-grid" style="margin-top:10px;">
+                <label>
+                  الإجمالي:
+                  <input type="number" step="0.01" id="dawerSaleTotal" readonly />
+                </label>
+                <label>
+                  حالة السداد:
+                  <select id="dawerSalePaymentType" onchange="toggleDawerPaidAmountField()">
+                    <option value="cash">نقدي كامل</option>
+                    <option value="partial">سداد جزئي</option>
+                    <option value="credit">آجل بالكامل</option>
+                  </select>
+                </label>
+                <label id="dawerPaidAmountGroup" class="hidden">
+                  المبلغ المدفوع:
+                  <input type="number" step="0.01" min="0" id="dawerSalePaidAmount" />
+                </label>
+                <label>
+                  ملاحظات:
+                  <input type="text" id="dawerSaleNotes" />
+                </label>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">حفظ بيع الدور</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card" id="dawerSalesCard">
+            <div class="card-header">
+              <h2>سجل مبيعات الأدوار والورديات</h2>
+              <input type="search" id="dawerSalesSearch" placeholder="بحث في مبيعات الأدوار..." oninput="renderDawerSalesTable()" style="max-width:240px;" />
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>التاريخ</th>
+                    <th>موقع الدور</th>
+                    <th>النوع</th>
+                    <th>العميل</th>
+                    <th>الشريك</th>
+                    <th>التفاصيل</th>
+                    <th>الإجمالي</th>
+                    <th>المدفوع</th>
+                    <th>المتبقي</th>
+                    <th class="no-print">إجراء</th>
+                  </tr>
+                </thead>
+                <tbody id="dawerSalesTableBody"></tbody>
               </table>
             </div>
           </div>
