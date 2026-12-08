@@ -9,8 +9,8 @@ const LOCKOUT_DURATION_MS = 5 * 60 * 1000;
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyCeJm_8DOxAYgoT2xWoYFEF_AKfj3nwbac",
   authDomain: "bahr-alkhair-well-c4e27.firebaseapp.com",
-  databaseURL: "https://bahr-alkhair-well-c4e27-default-rtdb.firebaseio.com",
-  projectId: "bahr-alkhair-well-c4e27"
+  databaseURL: "https://bahr-alkhair-well-default-rtdb.firebaseio.com",
+  projectId: "bahr-alkhair-well"
 };
 
 function todayISO() {
