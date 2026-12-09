@@ -71,6 +71,7 @@ let dbRef = null;
 let authService = null;
 let recaptchaWidgetId = null;
 let isApplyingRemoteUpdate = false;
+let dawerQuickActionMode = ""; // "sale" | "expense" | "payout" | ""
 
 function initFirebaseAuthService() {
   if (typeof firebase === "undefined" || !firebase.apps.length || typeof firebase.auth !== "function") {
@@ -431,6 +432,71 @@ function setUserRole(role) {
   }
 }
 
+function renderDawerAccessBanner() {
+  const dawerBox = document.getElementById("dawerSystemContainer") || document.getElementById("tab-dawer");
+  if (!dawerBox) return;
+
+  let banner = document.getElementById("dawerUnifiedAuthBanner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "dawerUnifiedAuthBanner";
+    banner.className = "no-print";
+    banner.style.cssText =
+      "margin:10px 0;padding:10px 14px;border-radius:10px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;";
+    dawerBox.prepend(banner);
+  }
+
+  const scopedId = getScopedPartnerId();
+  const currentPartner = state.partners.find((p) => p.id === scopedId);
+
+  if (isOperator()) {
+    banner.innerHTML = `
+      <div style="font-size:0.88rem;font-weight:700;">نظام الأدوار: وضع المشغّل (إدارة كاملة لجميع التبويبات)</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-light btn-sm" onclick="setUserRole('partner')">تحويل لوضع الشريك</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (currentPartner) {
+    banner.innerHTML = `
+      <div style="font-size:0.88rem;font-weight:700;">حساب الشريك النشط في نظام الأدوار: ${currentPartner.name} (${currentPartner.sharePct}%)</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-light btn-sm" onclick="logoutPartnerSession()">خروج من الحساب</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="setUserRole('operator')">دخول المشغّل</button>
+      </div>
+    `;
+  } else {
+    banner.innerHTML = `
+      <div style="font-size:0.88rem;font-weight:700;" class="text-warning">نظام الأدوار: الحساب مقفل — سجّل الدخول لعرض بياناتك في جميع تبويبات الأدوار</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" onclick="promptPartnerLogin()">دخول شريك</button>
+        <button type="button" class="btn btn-light btn-sm" onclick="setUserRole('operator')">دخول المشغّل</button>
+      </div>
+    `;
+  }
+}
+
+function syncOperationSelectOptions(groupName, restrictedValues = []) {
+  const selectEl = document.querySelector(`[data-operation-select="${groupName}"]`);
+  if (!selectEl) return;
+
+  const operatorMode = isOperator();
+  Array.from(selectEl.options).forEach((opt) => {
+    const isRestricted = restrictedValues.includes(opt.value);
+    opt.hidden = !operatorMode && isRestricted;
+    opt.disabled = !operatorMode && isRestricted;
+  });
+
+  if (!operatorMode && restrictedValues.includes(selectEl.value)) {
+    const firstAllowed = Array.from(selectEl.options).find((o) => !o.hidden && !o.disabled);
+    if (firstAllowed) {
+      selectEl.value = firstAllowed.value;
+    }
+  }
+}
+
 function applyRolePermissionsUI() {
   const operatorMode = isOperator();
   const scopedPartnerId = getScopedPartnerId();
@@ -465,6 +531,7 @@ function applyRolePermissionsUI() {
     switchTab("partners");
   }
 
+  syncOperationSelectOptions("partners", ["add", "payout", "shares"]);
   ["add", "payout", "shares"].forEach((sub) => {
     const subBtn = document.querySelector(`.sub-nav[data-group="partners"] .sub-tab-btn[data-sub="${sub}"]`);
     const subPanel = document.getElementById(`sub-partners-${sub}`);
@@ -474,6 +541,7 @@ function applyRolePermissionsUI() {
     }
   });
 
+  syncOperationSelectOptions("dawer", ["cycle", "oil"]);
   ["cycle", "oil"].forEach((sub) => {
     const subBtn = document.querySelector(`.sub-nav[data-group="dawer"] .sub-tab-btn[data-sub="${sub}"]`);
     const subPanel = document.getElementById(`sub-dawer-${sub}`);
@@ -497,6 +565,7 @@ function applyRolePermissionsUI() {
   }
 
   renderRoleBadge();
+  renderDawerAccessBanner();
 }
 
 function renderRoleBadge() {
@@ -577,6 +646,7 @@ function initRealtimeSync() {
       renderAll();
     } else {
       renderRoleBadge();
+      renderDawerAccessBanner();
     }
     applyRolePermissionsUI();
     isApplyingRemoteUpdate = false;
@@ -710,6 +780,14 @@ function getDateForCycleDayIndex(dayIndex) {
   return addDaysToISODate(startStr, totalOffset);
 }
 
+function getCurrentCycleNumber() {
+  const days = getEffectiveCycleDays();
+  const cycleLen = days.length || 1;
+  const startStr = state.settings.dawerStartDate || todayISO();
+  const diffDays = diffDaysBetweenISO(startStr, todayISO());
+  return Math.max(1, Math.floor(diffDays / cycleLen) + 1);
+}
+
 function applyCycleDayDateToForms(dateStr) {
   if (!dateStr) return;
   ["saleDate", "expenseDate", "paymentDate", "payoutDate", "dawerSaleDate"].forEach((id) => {
@@ -744,15 +822,26 @@ function syncPartnersAndDawerVisibility(subName) {
 }
 
 function switchSubTab(groupName, subName) {
+  const parentSection = document.getElementById(`tab-${groupName}`);
+  const opSelect = document.querySelector(`[data-operation-select="${groupName}"]`);
+  if (opSelect && opSelect.value !== subName) {
+    const matchingOpt = Array.from(opSelect.options).find((o) => o.value === subName && !o.disabled);
+    if (matchingOpt) {
+      opSelect.value = subName;
+    }
+  }
+
   const nav = document.querySelector(`.sub-nav[data-group="${groupName}"]`);
   if (nav) {
     nav.querySelectorAll(".sub-tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.sub === subName);
     });
   }
+
   document.querySelectorAll(`[id^="sub-${groupName}-"]`).forEach((panel) => {
     panel.classList.toggle("active", panel.id === `sub-${groupName}-${subName}`);
   });
+
   if (groupName === "partners") {
     if (subName === "dawer") {
       switchTab("dawer");
@@ -774,6 +863,9 @@ function switchSubTab(groupName, subName) {
   }
   if (groupName === "expenses" && subName === "form") {
     toggleExpenseOilDistribution();
+  }
+  if (parentSection) {
+    parentSection.scrollTop = 0;
   }
   applyRolePermissionsUI();
 }
@@ -1082,6 +1174,61 @@ function handleSaleSubmit(e) {
   showMessage("تم حفظ عملية البيع بنجاح.");
 }
 
+function editSaleEntry(id) {
+  if (!isOperator()) {
+    showMessage("التعديل متاح للمشغّل فقط.", "error");
+    return;
+  }
+  const sale = state.sales.find((s) => s.id === id);
+  if (!sale) return;
+
+  const newTotalStr = prompt("أدخل إجمالي البيع الجديد:", String(sale.total));
+  if (newTotalStr === null) return;
+  const newTotal = parseFloat(newTotalStr);
+  if (Number.isNaN(newTotal) || newTotal <= 0) {
+    showMessage("المبلغ غير صالح.", "error");
+    return;
+  }
+
+  const currentPaid = Number(sale.paidAmount) || 0;
+  const newPaidStr = prompt(
+    `أدخل المدفوع نقداً (الإجمالي الجديد: ${newTotal}):`,
+    String(Math.min(currentPaid, newTotal))
+  );
+  if (newPaidStr === null) return;
+  const newPaid = parseFloat(newPaidStr);
+  if (Number.isNaN(newPaid) || newPaid < 0 || newPaid > newTotal) {
+    showMessage("المبلغ المدفوع يجب أن يكون بين 0 والإجمالي.", "error");
+    return;
+  }
+
+  const newRemaining = Math.max(0, roundMoney2(newTotal - newPaid));
+  if (newRemaining > 0 && sale.customerId === "c-cash") {
+    showMessage("لا يمكن ترك متبقٍ آجل على عميل نقدي مباشر.", "error");
+    return;
+  }
+
+  const newDate = prompt("أدخل التاريخ (YYYY-MM-DD):", sale.date || todayISO());
+  if (newDate === null) return;
+
+  const newDetails = prompt("أدخل التفاصيل:", sale.detailsText || "");
+  if (newDetails === null) return;
+
+  const newNotes = prompt("أدخل الملاحظات:", sale.notes || "");
+  if (newNotes === null) return;
+
+  sale.total = roundMoney2(newTotal);
+  sale.paidAmount = roundMoney2(newPaid);
+  sale.remaining = newRemaining;
+  sale.date = newDate.trim() || sale.date;
+  sale.detailsText = newDetails.trim() || sale.detailsText;
+  sale.notes = newNotes.trim();
+
+  saveState();
+  renderAll();
+  showMessage("تم تحديث عملية البيع بنجاح.");
+}
+
 function deleteSale(id) {
   if (!isOperator()) return;
   if (!confirm("هل تريد حذف عملية البيع هذه؟")) return;
@@ -1352,11 +1499,16 @@ function renderDawerSalesTable() {
           <td>${formatMoney(s.total)}</td>
           <td class="text-success">${formatMoney(s.paidAmount)}</td>
           <td class="${s.remaining > 0 ? "text-warning" : ""}">${formatMoney(s.remaining)}</td>
-          <td class="no-print"><button class="btn btn-danger btn-sm" onclick="deleteSale('${s.id}')">حذف</button></td>
+          <td class="no-print">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button class="btn btn-light btn-sm" onclick="editSaleEntry('${s.id}')">تعديل</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteSale('${s.id}')">حذف</button>
+            </div>
+          </td>
         </tr>`;
         })
         .join("")
-    : `<tr><td colspan="10">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض مبيعات أدوارك." : "لا توجد مبيعات أدوار مسجلة."}</td></tr>`;
+    : `<tr><td colspan="10">${!isOperator() && !scopedPartnerId ? "الحساب مقفل: اضغط (دخول شريك) لعرض مبيعات أدوارك." : "لا توجد مبيعات أدوار مسجلة."}</td></tr>`;
 }
 
 function getExpenseOilPeriodBounds() {
@@ -1573,6 +1725,37 @@ function handleExpenseSubmit(e) {
   showMessage("تم تسجيل المصروف بنجاح.");
 }
 
+function editExpenseEntry(id) {
+  if (!isOperator()) {
+    showMessage("التعديل متاح للمشغّل فقط.", "error");
+    return;
+  }
+  const ex = state.expenses.find((item) => item.id === id);
+  if (!ex) return;
+
+  const newAmtStr = prompt("أدخل مبلغ المصروف الجديد:", String(ex.amount));
+  if (newAmtStr === null) return;
+  const newAmt = parseFloat(newAmtStr);
+  if (Number.isNaN(newAmt) || newAmt <= 0) {
+    showMessage("المبلغ غير صالح.", "error");
+    return;
+  }
+
+  const newDate = prompt("أدخل التاريخ (YYYY-MM-DD):", ex.date || todayISO());
+  if (newDate === null) return;
+
+  const newNotes = prompt("أدخل البيان / الملاحظات:", ex.notes || "");
+  if (newNotes === null) return;
+
+  ex.amount = roundMoney2(newAmt);
+  ex.date = newDate.trim() || ex.date;
+  ex.notes = newNotes.trim();
+
+  saveState();
+  renderAll();
+  showMessage("تم تحديث المصروف بنجاح.");
+}
+
 function deleteExpense(id) {
   if (!isOperator()) return;
   if (!confirm("هل تريد حذف هذا المصروف؟")) return;
@@ -1630,6 +1813,37 @@ function handlePaymentSubmit(e) {
   showMessage("تم تسجيل السداد بنجاح.");
 }
 
+function editPaymentEntry(id) {
+  if (!isOperator()) {
+    showMessage("التعديل متاح للمشغّل فقط.", "error");
+    return;
+  }
+  const pm = state.payments.find((item) => item.id === id);
+  if (!pm) return;
+
+  const newAmtStr = prompt("أدخل مبلغ السند الجديد:", String(pm.amount));
+  if (newAmtStr === null) return;
+  const newAmt = parseFloat(newAmtStr);
+  if (Number.isNaN(newAmt) || newAmt <= 0) {
+    showMessage("المبلغ غير صالح.", "error");
+    return;
+  }
+
+  const newDate = prompt("أدخل التاريخ (YYYY-MM-DD):", pm.date || todayISO());
+  if (newDate === null) return;
+
+  const newNotes = prompt("أدخل البيان / الملاحظات:", pm.notes || "");
+  if (newNotes === null) return;
+
+  pm.amount = roundMoney2(newAmt);
+  pm.date = newDate.trim() || pm.date;
+  pm.notes = newNotes.trim();
+
+  saveState();
+  renderAll();
+  showMessage("تم تحديث سند القبض بنجاح.");
+}
+
 function deletePayment(id) {
   if (!isOperator()) return;
   if (!confirm("هل تريد حذف سند القبض هذا؟")) return;
@@ -1661,7 +1875,12 @@ function renderPaymentsTable() {
           <td>${getPartnerName(p.partnerId)}</td>
           <td>${p.notes || "-"}</td>
           <td class="text-success">${formatMoney(p.amount)}</td>
-          <td class="no-print"><button class="btn btn-danger btn-sm" onclick="deletePayment('${p.id}')">حذف</button></td>
+          <td class="no-print">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button class="btn btn-light btn-sm" onclick="editPaymentEntry('${p.id}')">تعديل</button>
+              <button class="btn btn-danger btn-sm" onclick="deletePayment('${p.id}')">حذف</button>
+            </div>
+          </td>
         </tr>`;
         })
         .join("")
@@ -2219,6 +2438,37 @@ function handlePayoutSubmit(e) {
   showMessage("تم تسجيل الصرف بنجاح.");
 }
 
+function editPayoutEntry(id) {
+  if (!isOperator()) {
+    showMessage("التعديل متاح للمشغّل فقط.", "error");
+    return;
+  }
+  const po = state.payouts.find((item) => item.id === id);
+  if (!po) return;
+
+  const newAmtStr = prompt("أدخل مبلغ الصرف / السحب الجديد:", String(po.amount));
+  if (newAmtStr === null) return;
+  const newAmt = parseFloat(newAmtStr);
+  if (Number.isNaN(newAmt) || newAmt <= 0) {
+    showMessage("المبلغ غير صالح.", "error");
+    return;
+  }
+
+  const newDate = prompt("أدخل التاريخ (YYYY-MM-DD):", po.date || todayISO());
+  if (newDate === null) return;
+
+  const newNotes = prompt("أدخل البيان / الملاحظات:", po.notes || "");
+  if (newNotes === null) return;
+
+  po.amount = roundMoney2(newAmt);
+  po.date = newDate.trim() || po.date;
+  po.notes = newNotes.trim();
+
+  saveState();
+  renderAll();
+  showMessage("تم تحديث عملية الصرف بنجاح.");
+}
+
 function deletePayout(id) {
   if (!isOperator()) return;
   if (!confirm("هل تريد حذف عملية الصرف هذه؟")) return;
@@ -2467,15 +2717,23 @@ function renderCycleDaysTable() {
     return;
   }
 
+  const currentCycleNumber = getCurrentCycleNumber();
+  const isEvenCycle = currentCycleNumber % 2 === 0;
+
   tbody.innerHTML = days
     .map((d, idx) => {
       const pDay = state.partners.find((p) => p.id === d.dayPartnerId);
       const pNight = state.partners.find((p) => p.id === d.nightPartnerId);
       const mappedDate = getDateForCycleDayIndex(idx);
+
+      const firstLabel = isEvenCycle ? "ليل (مبدّل)" : "نهار";
+      const secondLabel = isEvenCycle ? "نهار (مبدّل)" : "ليل";
+
       const desc =
         d.type === "half"
-          ? `نهار: ${pDay ? pDay.name : "-"} (0.5) | ليل: ${pNight ? pNight.name : "-"} (0.5)`
+          ? `${firstLabel}: ${pDay ? pDay.name : "-"} (0.5) | ${secondLabel}: ${pNight ? pNight.name : "-"} (0.5)`
           : `يوم كامل: ${pDay ? pDay.name : "-"} (1.0)`;
+
       const isFirst = idx === 0;
       const isLast = idx === days.length - 1;
 
@@ -2585,8 +2843,8 @@ function resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses) {
 
   if (activePartnerIds.length > 1) {
     return activePartnerIds
-      .map((id) => `• ${formatCompactPartnerDisplay(id)}`)
-      .join("<br>");
+      .map((id) => `<div>• ${formatCompactPartnerDisplay(id)}</div>`)
+      .join("");
   }
 
   if (activePartnerIds.length === 1) {
@@ -2988,13 +3246,27 @@ function getDawerPartnerStatementData(partnerId) {
 
       const dayNetCash = roundMoney2(partnerDayCash - partnerDayExp);
 
+      const directSaleForDay = daySales.find((s) => s.partnerId === partnerId);
+      const directExpForDay = dayExpenses.find((ex) => ex.partnerId === partnerId);
+      const actionMeta = directSaleForDay
+        ? { entryType: "sale", entryId: directSaleForDay.id }
+        : directExpForDay
+          ? { entryType: "expense", entryId: directExpForDay.id }
+          : { entryType: null, entryId: null };
+
       rows.push({
         date: d,
         cycleLabel,
         type: "حركة دور / وردية",
-        details: `${shiftNote} • مبيعات: ${formatMoney(partnerDaySales)} (محصّل: ${formatMoney(partnerDayCash)}) • مصروفات: ${formatMoney(partnerDayExp)} • صافي اليوم (بالمحصّل): ${formatMoney(dayNetCash)}`,
+        details: `
+          <div><strong>${shiftNote}</strong></div>
+          <div>المبيعات: ${formatMoney(partnerDaySales)} (المحصّل: ${formatMoney(partnerDayCash)})</div>
+          <div>المصروفات: ${formatMoney(partnerDayExp)}</div>
+          <div>صافي اليوم (بالمحصّل): <strong>${formatMoney(dayNetCash)}</strong></div>
+        `,
         credit: partnerDayCash,
-        debit: partnerDayExp
+        debit: partnerDayExp,
+        ...actionMeta
       });
     }
 
@@ -3006,9 +3278,11 @@ function getDawerPartnerStatementData(partnerId) {
         date: d,
         cycleLabel,
         type: "صرف / مسحوبات",
-        details: po.notes || "صرف مستحقات للشريك",
+        details: `<div>${po.notes || "صرف مستحقات للشريك"}</div>`,
         credit: 0,
-        debit: amt
+        debit: amt,
+        entryType: "payout",
+        entryId: po.id
       });
     });
   });
@@ -3028,6 +3302,169 @@ function getDawerPartnerStatementData(partnerId) {
   };
 }
 
+function openDawerPartnerAccount(partnerId) {
+  if (!partnerId) return;
+  dawerQuickActionMode = "";
+  renderDawerPartnerStatement(partnerId);
+  const selectEl = document.getElementById("dawerPartnerStatementSelect");
+  if (selectEl) {
+    selectEl.value = partnerId;
+  }
+  const statementCard =
+    document.getElementById("dawerPartnerStatementCard") ||
+    document.getElementById("dawerPartnerStatementTitle")?.closest(".card, section, div");
+  if (statementCard) {
+    statementCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+function openDawerQuickAction(mode, partnerId) {
+  if (!isOperator()) {
+    showMessage("إضافة أو تعديل العمليات متاح للمشغّل فقط.", "error");
+    return;
+  }
+  dawerQuickActionMode = dawerQuickActionMode === mode ? "" : mode;
+  renderDawerPartnerStatement(partnerId);
+}
+
+function submitDawerQuickAction(e, partnerId) {
+  e.preventDefault();
+  if (!isOperator() || !partnerId) return;
+
+  const dateVal = document.getElementById("dawerQuickDate")?.value || todayISO();
+  const amountVal = parseFloat(document.getElementById("dawerQuickAmount")?.value) || 0;
+  const notesVal = (document.getElementById("dawerQuickNotes")?.value || "").trim();
+
+  if (amountVal <= 0) {
+    showMessage("يرجى إدخال مبلغ صحيح أكبر من صفر.", "error");
+    return;
+  }
+
+  if (dawerQuickActionMode === "sale") {
+    const modeVal = document.getElementById("dawerQuickSaleMode")?.value || "tanker";
+    const custVal = document.getElementById("dawerQuickCustomer")?.value || "c-cash";
+    const payType = document.getElementById("dawerQuickPayType")?.value || "cash";
+    const paidAmount = payType === "cash" ? amountVal : payType === "credit" ? 0 : amountVal;
+    const remaining = Math.max(0, roundMoney2(amountVal - paidAmount));
+
+    if (remaining > 0 && custVal === "c-cash") {
+      showMessage("لا يمكن تسجيل بيع آجل على عميل نقدي مباشر.", "error");
+      return;
+    }
+
+    state.sales.unshift({
+      id: "s-" + Date.now(),
+      date: dateVal,
+      time: new Date().toTimeString().slice(0, 5),
+      mode: modeVal,
+      hoursWorked: modeVal === "hour" ? 1 : 0,
+      customerId: custVal,
+      partnerId,
+      detailsText: notesVal || (modeVal === "tanker" ? "بيع وايت من كشف الدور" : "بيع بالساعة من كشف الدور"),
+      total: amountVal,
+      paidAmount,
+      remaining,
+      notes: notesVal
+    });
+    showMessage("تمت إضافة عملية البيع لحساب الشريك.");
+  } else if (dawerQuickActionMode === "expense") {
+    const catVal = document.getElementById("dawerQuickCategory")?.value || "تشغيلي";
+    state.expenses.unshift({
+      id: "ex-" + Date.now(),
+      date: dateVal,
+      time: new Date().toTimeString().slice(0, 5),
+      category: catVal,
+      partnerId,
+      source: "operating",
+      amount: amountVal,
+      notes: notesVal || catVal
+    });
+    showMessage("تمت إضافة المصروف لحساب الشريك.");
+  } else if (dawerQuickActionMode === "payout") {
+    state.payouts.unshift({
+      id: "po-" + Date.now(),
+      partnerId,
+      date: dateVal,
+      amount: amountVal,
+      notes: notesVal || "صرف / مسحوبات من كشف الدور"
+    });
+    showMessage("تم تسجيل الصرف لحساب الشريك.");
+  }
+
+  dawerQuickActionMode = "";
+  saveState();
+  renderAll();
+  renderDawerPartnerStatement(partnerId);
+}
+
+function editDawerEntry(entryType, entryId, partnerId) {
+  if (!isOperator()) {
+    showMessage("التعديل متاح للمشغّل فقط.", "error");
+    return;
+  }
+
+  let item = null;
+  if (entryType === "sale") item = state.sales.find((s) => s.id === entryId);
+  else if (entryType === "expense") item = state.expenses.find((ex) => ex.id === entryId);
+  else if (entryType === "payout") item = state.payouts.find((po) => po.id === entryId);
+
+  if (!item) return;
+
+  const currentAmt = entryType === "sale" ? item.total : item.amount;
+  const newAmtStr = prompt("أدخل المبلغ الجديد:", String(currentAmt));
+  if (newAmtStr === null) return;
+  const newAmt = parseFloat(newAmtStr);
+  if (Number.isNaN(newAmt) || newAmt <= 0) {
+    showMessage("المبلغ غير صالح.", "error");
+    return;
+  }
+
+  const newDate = prompt("أدخل التاريخ (YYYY-MM-DD):", item.date || todayISO());
+  if (newDate === null) return;
+
+  const newNotes = prompt("أدخل البيان / الملاحظات:", item.notes || item.detailsText || "");
+  if (newNotes === null) return;
+
+  item.date = newDate.trim() || item.date;
+  item.notes = newNotes.trim();
+
+  if (entryType === "sale") {
+    const ratio = currentAmt > 0 ? newAmt / currentAmt : 1;
+    item.total = roundMoney2(newAmt);
+    item.paidAmount = roundMoney2(Math.min(item.total, (Number(item.paidAmount) || 0) * ratio));
+    item.remaining = Math.max(0, roundMoney2(item.total - item.paidAmount));
+    if (!item.notes) item.detailsText = item.detailsText || "عملية بيع معدّلة";
+  } else {
+    item.amount = roundMoney2(newAmt);
+  }
+
+  saveState();
+  renderAll();
+  renderDawerPartnerStatement(partnerId);
+  showMessage("تم تحديث العملية بنجاح.");
+}
+
+function deleteDawerEntry(entryType, entryId, partnerId) {
+  if (!isOperator()) {
+    showMessage("الحذف متاح للمشغّل فقط.", "error");
+    return;
+  }
+  if (!confirm("هل تريد حذف هذه العملية نهائياً؟")) return;
+
+  if (entryType === "sale") {
+    state.sales = state.sales.filter((s) => s.id !== entryId);
+  } else if (entryType === "expense") {
+    state.expenses = state.expenses.filter((ex) => ex.id !== entryId);
+  } else if (entryType === "payout") {
+    state.payouts = state.payouts.filter((po) => po.id !== entryId);
+  }
+
+  saveState();
+  renderAll();
+  renderDawerPartnerStatement(partnerId);
+  showMessage("تم حذف العملية وتحديث الحساب.");
+}
+
 function renderDawerPartnerStatement(selectedPartnerId = null) {
   const selectEl = document.getElementById("dawerPartnerStatementSelect");
   const titleEl = document.getElementById("dawerPartnerStatementTitle");
@@ -3045,10 +3482,10 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
   if (!visiblePartners.length) {
     if (selectEl) selectEl.innerHTML = `<option value="">-- لا يوجد شريك متاح --</option>`;
     titleEl.textContent = "كشف حساب شريك (نظام الأدوار)";
-    metaEl.textContent = !isOperator()
-      ? "الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص."
-      : "لا يوجد شركاء مسجلون.";
-    tbody.innerHTML = `<tr><td colspan="6">لا توجد بيانات متاحة.</td></tr>`;
+    metaEl.innerHTML = !isOperator()
+      ? `<div class="text-warning">الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص.</div>`
+      : `<div>لا يوجد شركاء مسجلون.</div>`;
+    tbody.innerHTML = `<tr><td colspan="7">لا توجد بيانات متاحة.</td></tr>`;
     return;
   }
 
@@ -3062,7 +3499,7 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
 
   if (selectEl) {
     selectEl.innerHTML = visiblePartners
-      .map((p) => `<option value="${p.id}">${p.name} (${p.sharePct}%)</option>`)
+      .map((p) => `<option value="${p.id}">الدخول إلى حساب: ${p.name} (${p.sharePct}%)</option>`)
       .join("");
     selectEl.value = resolvedId;
     selectEl.classList.toggle("hidden", !isOperator() && Boolean(scopedPartnerId));
@@ -3072,8 +3509,124 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
   if (!data.partner) return;
 
   titleEl.textContent = `كشف حساب الأدوار: ${data.partner.name} (${data.partner.sharePct}%)`;
-  metaEl.innerHTML =
-    `${state.settings.wellName} • مبيعات الأدوار: <strong>${formatMoney(data.salesSum)}</strong> • المحصّل: <strong class="text-success">${formatMoney(data.cashSum)}</strong> • المصروفات: <strong class="text-danger">${formatMoney(data.expensesSum)}</strong> • المسحوبات: <strong class="text-warning">${formatMoney(data.payoutsSum)}</strong> • الصافي (بالمحصّل): <strong class="${data.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(data.netCash)}</strong> • الصافي (بالمبيعات): <strong class="${data.netSales >= 0 ? "text-success" : "text-danger"}">${formatMoney(data.netSales)}</strong>`;
+  metaEl.innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px;">
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div style="font-size:0.78rem;color:#64748b;">مبيعات الأدوار</div>
+        <strong>${formatMoney(data.salesSum)}</strong>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div style="font-size:0.78rem;color:#64748b;">المحصّل</div>
+        <strong class="text-success">${formatMoney(data.cashSum)}</strong>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div style="font-size:0.78rem;color:#64748b;">المصروفات</div>
+        <strong class="text-danger">${formatMoney(data.expensesSum)}</strong>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div style="font-size:0.78rem;color:#64748b;">المسحوبات</div>
+        <strong class="text-warning">${formatMoney(data.payoutsSum)}</strong>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div style="font-size:0.78rem;color:#64748b;">الصافي (بالمحصّل)</div>
+        <strong class="${data.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(data.netCash)}</strong>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div style="font-size:0.78rem;color:#64748b;">الصافي (بالمبيعات)</div>
+        <strong class="${data.netSales >= 0 ? "text-success" : "text-danger"}">${formatMoney(data.netSales)}</strong>
+      </div>
+    </div>
+  `;
+
+  let quickBox = document.getElementById("dawerPartnerQuickBox");
+  if (!quickBox) {
+    quickBox = document.createElement("div");
+    quickBox.id = "dawerPartnerQuickBox";
+    quickBox.className = "no-print";
+    quickBox.style.margin = "10px 0";
+    metaEl.insertAdjacentElement("afterend", quickBox);
+  }
+
+  const customerOpts = state.customers
+    .map((c) => `<option value="${c.id}">${c.name}</option>`)
+    .join("");
+
+  let formHtml = "";
+  if (isOperator() && dawerQuickActionMode) {
+    const modeTitle =
+      dawerQuickActionMode === "sale"
+        ? `إضافة بيع لحساب (${data.partner.name})`
+        : dawerQuickActionMode === "expense"
+          ? `إضافة مصروف لحساب (${data.partner.name})`
+          : `تسجيل صرف / سحب لحساب (${data.partner.name})`;
+
+    formHtml = `
+      <form onsubmit="submitDawerQuickAction(event, '${resolvedId}')" style="margin-top:10px;padding:12px;border-radius:10px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end;">
+        <div style="grid-column:1/-1;font-weight:700;">${modeTitle}</div>
+        <div>
+          <label style="font-size:0.8rem;">التاريخ</label>
+          <input id="dawerQuickDate" type="date" value="${todayISO()}" required />
+        </div>
+        <div>
+          <label style="font-size:0.8rem;">المبلغ (${state.settings.currency})</label>
+          <input id="dawerQuickAmount" type="number" step="0.01" min="0.01" placeholder="0" required />
+        </div>
+        ${
+          dawerQuickActionMode === "sale"
+            ? `<div>
+                <label style="font-size:0.8rem;">النوع</label>
+                <select id="dawerQuickSaleMode">
+                  <option value="tanker">وايت</option>
+                  <option value="hour">ساعة</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size:0.8rem;">العميل</label>
+                <select id="dawerQuickCustomer">${customerOpts}</select>
+              </div>
+              <div>
+                <label style="font-size:0.8rem;">الدفع</label>
+                <select id="dawerQuickPayType">
+                  <option value="cash">نقدي</option>
+                  <option value="credit">آجل</option>
+                </select>
+              </div>`
+            : dawerQuickActionMode === "expense"
+              ? `<div>
+                  <label style="font-size:0.8rem;">البند</label>
+                  <select id="dawerQuickCategory">
+                    <option value="تشغيلي">تشغيلي</option>
+                    <option value="زيوت ومستلزمات">زيوت ومستلزمات</option>
+                    <option value="صيانة">صيانة</option>
+                    <option value="أخرى">أخرى</option>
+                  </select>
+                </div>`
+              : ""
+        }
+        <div style="grid-column:1/-2;">
+          <label style="font-size:0.8rem;">البيان / الملاحظات</label>
+          <input id="dawerQuickNotes" type="text" placeholder="تفاصيل العملية..." />
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="submit" class="btn btn-primary btn-sm">حفظ</button>
+          <button type="button" class="btn btn-light btn-sm" onclick="openDawerQuickAction('', '${resolvedId}')">إلغاء</button>
+        </div>
+      </form>
+    `;
+  }
+
+  quickBox.innerHTML = `
+    ${
+      isOperator()
+        ? `<div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="openDawerQuickAction('sale', '${resolvedId}')">+ بيع للشريك</button>
+            <button type="button" class="btn btn-light btn-sm" onclick="openDawerQuickAction('expense', '${resolvedId}')">+ مصروف للشريك</button>
+            <button type="button" class="btn btn-light btn-sm" onclick="openDawerQuickAction('payout', '${resolvedId}')">+ صرف / سحب للشريك</button>
+          </div>`
+        : ""
+    }
+    ${formHtml}
+  `;
 
   tbody.innerHTML = data.rows.length
     ? data.rows
@@ -3086,10 +3639,20 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
         <td>${r.details}</td>
         <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
         <td class="text-danger">${r.debit ? formatMoney(r.debit) : "-"}</td>
+        <td class="no-print">
+          ${
+            isOperator() && r.entryType && r.entryId
+              ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-light btn-sm" onclick="editDawerEntry('${r.entryType}', '${r.entryId}', '${resolvedId}')">تعديل</button>
+                  <button type="button" class="btn btn-danger btn-sm" onclick="deleteDawerEntry('${r.entryType}', '${r.entryId}', '${resolvedId}')">حذف</button>
+                </div>`
+              : "-"
+          }
+        </td>
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="6">لا توجد حركات أدوار مسجلة لهذا الشريك حتى الآن.</td></tr>`;
+    : `<tr><td colspan="7">واقف (لا توجد حركات أدوار مسجلة لهذا الشريك حتى الآن).</td></tr>`;
 }
 
 function renderDawerDaysAndSummary() {
@@ -3114,14 +3677,25 @@ function renderDawerDaysAndSummary() {
   }
 
   const totalCycleDays = days.length || 1;
+  const currentCycleNumber = getCurrentCycleNumber();
+  const swapStatusText =
+    currentCycleNumber % 2 === 0
+      ? `الدورة الحالية: ${currentCycleNumber} (زوجية - تم تبديل ورديات النهار والليل تلقائياً)`
+      : `الدورة الحالية: ${currentCycleNumber} (فردية - ترتيب النهار والليل الأساسي)`;
+
   if (ruleInfo) {
     ruleInfo.textContent =
-      `بداية الأدوار: ${state.settings.dawerStartDate || todayISO()} • إجمالي أيام الدورة: ${totalCycleDays} يوم • النهار (${state.settings.dayShiftStart || "06:00"} - ${state.settings.dayShiftEnd || "18:00"}).`;
+      `بداية الأدوار: ${state.settings.dawerStartDate || todayISO()} • إجمالي أيام الدورة: ${totalCycleDays} يوم • ${swapStatusText} • النهار (${state.settings.dayShiftStart || "06:00"} - ${state.settings.dayShiftEnd || "18:00"}).`;
   }
 
-  const datesSet = new Set([state.settings.dawerStartDate || todayISO()]);
+  const startStr = state.settings.dawerStartDate || todayISO();
+  const datesSet = new Set([startStr, todayISO()]);
   state.sales.forEach((s) => s.date && datesSet.add(s.date));
   state.expenses.forEach((ex) => ex.date && datesSet.add(ex.date));
+
+  for (let i = 0; i < totalCycleDays; i++) {
+    datesSet.add(addDaysToISODate(startStr, i));
+  }
 
   const sortedDates = Array.from(datesSet).sort();
   const basis = document.getElementById("dawerBasis")?.value || "cash";
@@ -3146,7 +3720,8 @@ function renderDawerDaysAndSummary() {
       netSales: 0,
       netCash: 0,
       dueTotal: 0,
-      netDays: 0
+      netDays: 0,
+      hasActivity: false
     };
   });
 
@@ -3160,11 +3735,15 @@ function renderDawerDaysAndSummary() {
     const cashSum = daySales.reduce((a, s) => a + s.paidAmount, 0);
     const expSum = dayExpenses.reduce((a, ex) => a + ex.amount, 0);
     const netDay = (basis === "total" ? salesSum : cashSum) - expSum;
+    const hasDayEntries = daySales.length > 0 || dayExpenses.length > 0;
 
     if (dayInfo && Array.isArray(dayInfo.allocations)) {
       dayInfo.allocations.forEach((alloc) => {
         if (alloc.partnerId && partnerTotals[alloc.partnerId]) {
           partnerTotals[alloc.partnerId].netDays += Number(alloc.weight) || 0;
+          if (hasDayEntries) {
+            partnerTotals[alloc.partnerId].hasActivity = true;
+          }
         }
       });
     }
@@ -3176,8 +3755,15 @@ function renderDawerDaysAndSummary() {
       const amt = Number(ex.amount) || 0;
       if (ex.partnerId && partnerTotals[ex.partnerId]) {
         partnerDirectExp[ex.partnerId] = (partnerDirectExp[ex.partnerId] || 0) + amt;
+        partnerTotals[ex.partnerId].hasActivity = true;
       } else {
         unassignedExpSum += amt;
+      }
+    });
+
+    daySales.forEach((s) => {
+      if (s.partnerId && partnerTotals[s.partnerId]) {
+        partnerTotals[s.partnerId].hasActivity = true;
       }
     });
 
@@ -3247,47 +3833,47 @@ function renderDawerDaysAndSummary() {
       }
     });
 
-    if (!isOperator() && scopedPartnerId) {
-      const involvesPartner =
-        (dayInfo?.allocations || []).some((a) => a.partnerId === scopedPartnerId) ||
-        daySales.some((s) => s.partnerId === scopedPartnerId) ||
-        dayExpenses.some((ex) => ex.partnerId === scopedPartnerId);
-      if (!involvesPartner) return;
+    const cycleBadge = dayInfo
+      ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
+      : "-";
 
+    if (!isOperator() && scopedPartnerId) {
       const pSales = daySales.filter((s) => s.partnerId === scopedPartnerId);
       const pExpenses = dayExpenses.filter((ex) => ex.partnerId === scopedPartnerId);
+      const isPartnerScheduled = (dayInfo?.allocations || []).some((a) => a.partnerId === scopedPartnerId);
       const pSalesSum = pSales.reduce((a, s) => a + s.total, 0);
       const pCashSum = pSales.reduce((a, s) => a + s.paidAmount, 0);
       const pExpSum = pExpenses.reduce((a, ex) => a + ex.amount, 0);
       const pNet = (basis === "total" ? pSalesSum : pCashSum) - pExpSum;
+      const isStopped = pSales.length === 0 && pExpenses.length === 0 && (!isPartnerScheduled || d > todayISO());
 
-      const cycleBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})` : "-";
       dayRows.push(`
         <tr>
           <td>${d}</td>
           <td>${cycleBadge}</td>
-          <td><strong>${getPartnerName(scopedPartnerId)}</strong></td>
-          <td>${formatMoney(pSalesSum)}</td>
-          <td class="text-success">${formatMoney(pCashSum)}</td>
-          <td class="text-danger">${formatMoney(pExpSum)}</td>
-          <td class="${pNet >= 0 ? "text-info" : "text-danger"}">${formatMoney(pNet)}</td>
+          <td><strong>${getPartnerName(scopedPartnerId)}</strong> ${isStopped ? '<span class="text-warning">(واقف)</span>' : ""}</td>
+          <td>${isStopped ? '<span class="text-warning">واقف</span>' : formatMoney(pSalesSum)}</td>
+          <td class="${isStopped ? "text-warning" : "text-success"}">${isStopped ? "واقف" : formatMoney(pCashSum)}</td>
+          <td class="${isStopped ? "text-warning" : "text-danger"}">${isStopped ? "واقف" : formatMoney(pExpSum)}</td>
+          <td class="${isStopped ? "text-warning" : pNet >= 0 ? "text-info" : "text-danger"}">${isStopped ? "واقف" : formatMoney(pNet)}</td>
         </tr>
       `);
       return;
     }
 
-    const cycleBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})` : "-";
-    const ownerLabel = resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses);
+    const ownerLabel = !hasDayEntries
+      ? `${resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses)} <div class="text-warning" style="font-size:0.8rem;">(واقف - لا يوجد سجل)</div>`
+      : resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses);
 
     dayRows.push(`
       <tr>
         <td>${d}</td>
         <td>${cycleBadge}</td>
         <td><strong>${ownerLabel}</strong></td>
-        <td>${formatMoney(salesSum)}</td>
-        <td class="text-success">${formatMoney(cashSum)}</td>
-        <td class="text-danger">${formatMoney(expSum)}</td>
-        <td class="${netDay >= 0 ? "text-info" : "text-danger"}">${formatMoney(netDay)}</td>
+        <td>${!hasDayEntries ? '<span class="text-warning">واقف</span>' : formatMoney(salesSum)}</td>
+        <td class="${!hasDayEntries ? "text-warning" : "text-success"}">${!hasDayEntries ? "واقف" : formatMoney(cashSum)}</td>
+        <td class="${!hasDayEntries ? "text-warning" : "text-danger"}">${!hasDayEntries ? "واقف" : formatMoney(expSum)}</td>
+        <td class="${!hasDayEntries ? "text-warning" : netDay >= 0 ? "text-info" : "text-danger"}">${!hasDayEntries ? "واقف" : formatMoney(netDay)}</td>
       </tr>
     `);
   });
@@ -3305,39 +3891,63 @@ function renderDawerDaysAndSummary() {
     : Object.values(partnerTotals).filter((pt) => pt.id === scopedPartnerId);
 
   if (summaryBox) {
+    summaryBox.style.display = "grid";
+    summaryBox.style.gridTemplateColumns = "repeat(auto-fit, minmax(220px, 1fr))";
+    summaryBox.style.gap = "10px";
+    summaryBox.style.flexWrap = "wrap";
+
     summaryBox.innerHTML = summaryList
-      .map(
-        (pt) => `
-      <div class="mini-stat" style="display:flex;flex-direction:column;gap:6px;padding:12px;border-radius:10px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <strong style="font-size:0.95rem;">${pt.name}</strong>
-          <span class="badge">${pt.sharePct}% • ${pt.netDays} يوم</span>
+      .map((pt) => {
+        const isPartnerStopped =
+          !pt.hasActivity &&
+          pt.salesTotal === 0 &&
+          pt.cashTotal === 0 &&
+          pt.expensesTotal === 0 &&
+          pt.withdrawnTotal === 0;
+
+        return `
+      <div class="mini-stat" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;padding:12px;border-radius:10px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <strong style="font-size:0.95rem;">${pt.name}</strong>
+            <span class="badge">${pt.sharePct}% • ${pt.netDays} يوم</span>
+          </div>
+          ${
+            isPartnerStopped
+              ? `<div class="text-warning" style="font-weight:700;padding:8px 0;">واقف (سجله فارغ / لا توجد حركة مسجلة)</div>`
+              : `
+          <div style="font-size:0.85rem;line-height:1.65;">
+            <div>المبيعات: <strong>${formatMoney(pt.salesTotal)}</strong></div>
+            <div>المحصّل: <strong class="text-success">${formatMoney(pt.cashTotal)}</strong></div>
+            <div>المصاريف: <strong class="text-danger">${formatMoney(pt.expensesTotal)}</strong></div>
+            <div>المسحوب: <strong class="text-warning">${formatMoney(pt.withdrawnTotal)}</strong></div>
+            <div>صافي (بالمحصّل): <strong class="${pt.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(pt.netCash)}</strong></div>
+          </div>`
+          }
         </div>
-        <div style="font-size:0.85rem;line-height:1.6;">
-          <div>المبيعات: <strong>${formatMoney(pt.salesTotal)}</strong></div>
-          <div>المحصّل: <strong class="text-success">${formatMoney(pt.cashTotal)}</strong></div>
-          <div>المصاريف: <strong class="text-danger">${formatMoney(pt.expensesTotal)}</strong></div>
-          <div>المسحوب: <strong class="text-warning">${formatMoney(pt.withdrawnTotal)}</strong></div>
-          <div>صافي (بالمحصّل): <strong class="${pt.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(pt.netCash)}</strong></div>
-        </div>
-        <div style="border-top:1px dashed var(--border,#cbd5e1);padding-top:6px;display:flex;justify-content:space-between;align-items:center;">
-          <span>المستحق له:</span>
-          <strong class="${pt.dueTotal >= 0 ? "text-success" : "text-danger"}" style="font-size:1rem;">${formatMoney(pt.dueTotal)}</strong>
+        <div style="border-top:1px dashed var(--border,#cbd5e1);padding-top:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <div>
+            <span style="font-size:0.82rem;">المستحق له:</span>
+            <strong class="${pt.dueTotal >= 0 ? "text-success" : "text-danger"}" style="font-size:0.95rem;">${formatMoney(pt.dueTotal)}</strong>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm no-print" onclick="openDawerPartnerAccount('${pt.id}')">دخول للحساب</button>
         </div>
       </div>
-    `
-      )
+    `;
+      })
       .join("");
   }
 
   if (tbody) {
     tbody.innerHTML = dayRows.length
       ? dayRows.reverse().join("")
-      : `<tr><td colspan="7">لا توجد أيام مسجلة لهذا الحساب.</td></tr>`;
+      : `<tr><td colspan="7">واقف (لا توجد أيام مسجلة لهذا الحساب).</td></tr>`;
   }
 }
 
 function renderDawerSection() {
+  renderDawerAccessBanner();
+
   const startInput = document.getElementById("dawerStartDate");
   if (startInput) {
     startInput.value = state.settings.dawerStartDate || todayISO();
@@ -3661,7 +4271,12 @@ function renderSalesTable() {
           <td>${formatMoney(s.total)}</td>
           <td class="text-success">${formatMoney(s.paidAmount)}</td>
           <td class="${s.remaining > 0 ? "text-warning" : ""}">${formatMoney(s.remaining)}</td>
-          <td class="no-print"><button class="btn btn-danger btn-sm" onclick="deleteSale('${s.id}')">حذف</button></td>
+          <td class="no-print">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button class="btn btn-light btn-sm" onclick="editSaleEntry('${s.id}')">تعديل</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteSale('${s.id}')">حذف</button>
+            </div>
+          </td>
         </tr>`;
         })
         .join("")
@@ -3687,7 +4302,12 @@ function renderExpensesTable() {
         <td>${ex.source === "reserve" ? "احتياطي الصيانة" : "تشغيلي"}</td>
         <td>${ex.notes || "-"}</td>
         <td class="text-danger">${formatMoney(ex.amount)}</td>
-        <td class="no-print"><button class="btn btn-danger btn-sm" onclick="deleteExpense('${ex.id}')">حذف</button></td>
+        <td class="no-print">
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button class="btn btn-light btn-sm" onclick="editExpenseEntry('${ex.id}')">تعديل</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteExpense('${ex.id}')">حذف</button>
+          </div>
+        </td>
       </tr>`
         )
         .join("")
@@ -3837,7 +4457,12 @@ function renderPartnersSection() {
           <td>${partner ? partner.name : "شريك محذوف"}</td>
           <td>${po.notes || "-"}</td>
           <td class="text-warning">${formatMoney(po.amount)}</td>
-          <td class="no-print"><button class="btn btn-danger btn-sm" onclick="deletePayout('${po.id}')">حذف</button></td>
+          <td class="no-print">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button class="btn btn-light btn-sm" onclick="editPayoutEntry('${po.id}')">تعديل</button>
+              <button class="btn btn-danger btn-sm" onclick="deletePayout('${po.id}')">حذف</button>
+            </div>
+          </td>
         </tr>`;
         })
         .join("")
