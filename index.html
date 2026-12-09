@@ -17,22 +17,22 @@
         <p class="subtitle">إدارة البيع بالوايت والساعة • الديون • المصروفات • الشركاء والأدوار</p>
       </div>
       <div class="period-filter no-print" role="group" aria-label="الفترة الزمنية">
-        <button class="chip active" data-period="all" onclick="setPeriod('all')">الكل</button>
-        <button class="chip" data-period="today" onclick="setPeriod('today')">اليوم</button>
-        <button class="chip" data-period="month" onclick="setPeriod('month')">هذا الشهر</button>
+        <button type="button" class="chip active" data-period="all" onclick="setPeriod('all')">الكل</button>
+        <button type="button" class="chip" data-period="today" onclick="setPeriod('today')">اليوم</button>
+        <button type="button" class="chip" data-period="month" onclick="setPeriod('month')">هذا الشهر</button>
       </div>
     </div>
   </header>
 
   <nav class="tabs no-print">
     <div class="container tabs-inner">
-      <button class="tab-btn active" data-tab="dashboard" onclick="switchTab('dashboard')">الرئيسية</button>
-      <button class="tab-btn" data-tab="sales" onclick="switchTab('sales')">المبيعات</button>
-      <button class="tab-btn" data-tab="expenses" onclick="switchTab('expenses')">المصروفات</button>
-      <button class="tab-btn" data-tab="customers" onclick="switchTab('customers')">العملاء والديون</button>
-      <button class="tab-btn" data-tab="partners" onclick="switchTab('partners')">الشركاء والأرباح</button>
-      <button class="tab-btn" data-tab="dawer" onclick="switchTab('dawer')">نظام الأدوار</button>
-      <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')">الإعدادات والنسخ</button>
+      <button type="button" class="tab-btn active" data-tab="dashboard" onclick="switchTab('dashboard')">الرئيسية</button>
+      <button type="button" class="tab-btn" data-tab="sales" onclick="switchTab('sales')">المبيعات</button>
+      <button type="button" class="tab-btn" data-tab="expenses" onclick="switchTab('expenses')">المصروفات</button>
+      <button type="button" class="tab-btn" data-tab="customers" onclick="switchTab('customers')">العملاء والديون</button>
+      <button type="button" class="tab-btn" data-tab="partners" onclick="switchTab('partners')">الشركاء والأرباح</button>
+      <button type="button" class="tab-btn" data-tab="dawer" onclick="switchTab('dawer')">نظام الأدوار</button>
+      <button type="button" class="tab-btn" data-tab="settings" onclick="switchTab('settings')">الإعدادات والنسخ</button>
     </div>
   </nav>
 
@@ -97,6 +97,14 @@
       <div class="sub-nav no-print" data-group="sales">
         <button type="button" class="sub-tab-btn active" data-sub="form" onclick="switchSubTab('sales', 'form')">تسجيل عملية بيع</button>
         <button type="button" class="sub-tab-btn" data-sub="list" onclick="switchSubTab('sales', 'list')">سجل المبيعات</button>
+      </div>
+
+      <div class="operation-bar no-print">
+        <label for="salesOperationSelect">اختر عملية المبيعات:</label>
+        <select id="salesOperationSelect" data-operation-select="sales" onchange="switchSubTab('sales', this.value)">
+          <option value="form" selected>تسجيل عملية بيع</option>
+          <option value="list">سجل المبيعات</option>
+        </select>
       </div>
 
       <div id="sub-sales-form" class="sub-panel active">
@@ -235,6 +243,14 @@
       <div class="sub-nav no-print" data-group="expenses">
         <button type="button" class="sub-tab-btn active" data-sub="form" onclick="switchSubTab('expenses', 'form')">إضافة مصروف</button>
         <button type="button" class="sub-tab-btn" data-sub="list" onclick="switchSubTab('expenses', 'list')">سجل المصروفات</button>
+      </div>
+
+      <div class="operation-bar no-print">
+        <label for="expensesOperationSelect">اختر عملية المصروفات:</label>
+        <select id="expensesOperationSelect" data-operation-select="expenses" onchange="switchSubTab('expenses', this.value)">
+          <option value="form" selected>إضافة مصروف</option>
+          <option value="list">سجل المصروفات</option>
+        </select>
       </div>
 
       <div id="sub-expenses-form" class="sub-panel active">
@@ -377,6 +393,16 @@
         <button type="button" class="sub-tab-btn" data-sub="statement" onclick="switchSubTab('customers', 'statement')">كشف حساب عميل</button>
       </div>
 
+      <div class="operation-bar no-print">
+        <label for="customersOperationSelect">اختر عملية العملاء والديون:</label>
+        <select id="customersOperationSelect" data-operation-select="customers" onchange="switchSubTab('customers', this.value)">
+          <option value="balances" selected>أرصدة العملاء</option>
+          <option value="payment">تسجيل سداد</option>
+          <option value="add">إضافة عميل</option>
+          <option value="statement">كشف حساب عميل</option>
+        </select>
+      </div>
+
       <div id="sub-customers-balances" class="sub-panel active">
         <div class="card" id="customersBalancesCard">
           <div class="card-header-flex">
@@ -511,6 +537,17 @@
         <button type="button" class="sub-tab-btn" data-sub="statement" onclick="switchSubTab('partners', 'statement')">كشف حساب شريك</button>
         <button type="button" class="sub-tab-btn" data-sub="add" onclick="switchSubTab('partners', 'add')">إضافة شريك</button>
         <button type="button" class="sub-tab-btn" data-sub="payout" onclick="switchSubTab('partners', 'payout')">صرف أرباح / مسحوبات</button>
+        <button type="button" class="sub-tab-btn" data-sub="dawer" onclick="switchSubTab('partners', 'dawer')">نظام الأدوار</button>
+      </div>
+
+      <div class="operation-bar no-print">
+        <label for="partnersOperationSelect">اختر عملية الشركاء والأرباح:</label>
+        <select id="partnersOperationSelect" data-operation-select="partners" onchange="switchSubTab('partners', this.value)">
+          <option value="shares" selected>الشركاء والحصص</option>
+          <option value="statement">كشف حساب شريك</option>
+          <option value="add">إضافة شريك</option>
+          <option value="payout">صرف أرباح / مسحوبات</option>
+        </select>
       </div>
 
       <div id="sub-partners-shares" class="sub-panel active">
@@ -653,6 +690,16 @@
         <button type="button" class="sub-tab-btn" data-sub="oil" onclick="switchSubTab('dawer', 'oil')">توزيع تكلفة الزيت بالساعة</button>
       </div>
 
+      <div class="operation-bar no-print">
+        <label for="dawerOperationSelect">اختر عملية نظام الأدوار:</label>
+        <select id="dawerOperationSelect" data-operation-select="dawer" onchange="switchSubTab('dawer', this.value)">
+          <option value="summary" selected>ملخص وحساب الأدوار</option>
+          <option value="sales">مبيعات الأدوار</option>
+          <option value="cycle">إعداد الدورة والورديات</option>
+          <option value="oil">توزيع تكلفة الزيت بالساعة</option>
+        </select>
+      </div>
+
       <div id="dawerSystemContainer">
         <div id="sub-dawer-summary" class="sub-panel active">
           <div class="card" id="dawerSummaryCard">
@@ -717,6 +764,7 @@
                     <th>البيان</th>
                     <th>له</th>
                     <th>عليه</th>
+                    <th class="no-print">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody id="dawerPartnerStatementTableBody"></tbody>
