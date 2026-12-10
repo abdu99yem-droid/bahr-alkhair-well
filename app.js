@@ -71,7 +71,7 @@ let dbRef = null;
 let authService = null;
 let recaptchaWidgetId = null;
 let isApplyingRemoteUpdate = false;
-let dawerQuickActionMode = ""; // "sale" | "expense" | "payout" | ""
+let dawerQuickActionMode = "";
 
 function initFirebaseAuthService() {
   if (typeof firebase === "undefined" || !firebase.apps.length || typeof firebase.auth !== "function") {
@@ -1471,9 +1471,7 @@ function renderDawerSalesTable() {
   const list = state.sales.filter((s) => {
     if (!isOperator() && (!scopedPartnerId || s.partnerId !== scopedPartnerId)) return false;
     const dayInfo = getDawerDayForDate(s.date, days);
-    const cycleLabel = dayInfo
-      ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
-      : "";
+    const cycleLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "";
     const cust = state.customers.find((c) => c.id === s.customerId);
     const partnerLabel = getPartnerName(s.partnerId);
     const hay = `${cycleLabel} ${cust ? cust.name : ""} ${partnerLabel} ${s.detailsText} ${s.notes || ""}`.toLowerCase();
@@ -1484,13 +1482,11 @@ function renderDawerSalesTable() {
     ? list
         .map((s) => {
           const dayInfo = getDawerDayForDate(s.date, days);
-          const cycleLabel = dayInfo
-            ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
-            : "-";
+          const cycleLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
           const cust = state.customers.find((c) => c.id === s.customerId);
           return `
         <tr>
-          <td>${s.date}</td>
+          <td style="white-space:nowrap;">${s.date}</td>
           <td>${cycleLabel}</td>
           <td>${s.mode === "tanker" ? "وايت" : "ساعة"}</td>
           <td>${cust ? cust.name : "-"}</td>
@@ -2512,45 +2508,127 @@ function isDayShiftTime(timeStr) {
   return mins >= startMins || mins < endMins;
 }
 
+// توليد دورة 10 أيام منسقة من نسب الشركاء (sharePct):
+// يعطي الأيام الكاملة أولاً (1.0) ثم يجمع الكسور في أيام نصفية متوازنة (نهار / ليل)
+// وعند التكرار في دورة زوجية ينعكس النهار والليل تلقائياً.
 function buildDefaultCycleFromShares() {
-  const halfDayUnits = [];
-  state.partners.forEach((p) => {
+  if (!Array.isArray(state.partners) || state.partners.length === 0) {
+    return [];
+  }
+
+  const validPartners = state.partners.filter((p) => (Number(p.sharePct) || 0) > 0);
+  const pool = validPartners.length ? validPartners : state.partners;
+
+  const totalPct = pool.reduce((sum, p) => sum + (Number(p.sharePct) || 0), 0);
+  const totalCycleDays = 10;
+
+  const allocations = pool.map((p) => {
     const pct = Number(p.sharePct) || 0;
-    const units = Math.max(0, Math.round(pct / 5));
-    for (let i = 0; i < units; i++) {
-      halfDayUnits.push({
-        partnerId: p.id,
-        partnerName: p.name,
-        sharePct: pct
-      });
+    const exactDays = totalPct > 0 ? (pct / totalPct) * totalCycleDays : 0;
+    const fullDays = Math.floor(exactDays);
+    const fractionalDays = exactDays - fullDays;
+    const halfUnitsFromFrac = Math.round(fractionalDays * 2);
+    return {
+      partnerId: p.id,
+      fullDays,
+      halfUnits: halfUnitsFromFrac,
+      remainder: exactDays - (fullDays + halfUnitsFromFrac * 0.5)
+    };
+  });
+
+  // ضبط مجموع نصف الأيام ليطابق 20 نصف يوم (10 أيام)
+  const calcTotalHalfs = () =>
+    allocations.reduce((sum, a) => sum + a.fullDays * 2 + a.halfUnits, 0);
+
+  let currentHalfs = calcTotalHalfs();
+  const sortedByRem = [...allocations].sort((a, b) => b.remainder - a.remainder);
+
+  let cursor = 0;
+  while (currentHalfs < 20 && sortedByRem.length > 0) {
+    sortedByRem[cursor % sortedByRem.length].halfUnits += 1;
+    currentHalfs += 1;
+    cursor += 1;
+  }
+
+  cursor = sortedByRem.length - 1;
+  while (currentHalfs > 20 && allocations.length > 0) {
+    const target = allocations.find((a) => a.halfUnits > 0) || allocations.find((a) => a.fullDays > 0);
+    if (!target) break;
+    if (target.halfUnits > 0) {
+      target.halfUnits -= 1;
+    } else if (target.fullDays > 0) {
+      target.fullDays -= 1;
+      target.halfUnits += 1;
+    }
+    currentHalfs = calcTotalHalfs();
+    cursor -= 1;
+  }
+
+  const days = [];
+
+  // 1) إضافة الأيام الكاملة أولاً بشكل منظم
+  allocations.forEach((a) => {
+    for (let i = 0; i < a.fullDays; i++) {
+      if (days.length < totalCycleDays) {
+        days.push({
+          type: "full",
+          dayPartnerId: a.partnerId,
+          nightPartnerId: null
+        });
+      }
     }
   });
 
-  const days = [];
-  for (let i = 0; i < halfDayUnits.length; i += 2) {
-    const first = halfDayUnits[i];
-    const second = halfDayUnits[i + 1] || null;
+  // 2) تجميع وحدات النصف يوم في أزواج (نهار / ليل)
+  const halfQueue = [];
+  allocations.forEach((a) => {
+    for (let i = 0; i < a.halfUnits; i++) {
+      halfQueue.push(a.partnerId);
+    }
+  });
 
-    if (!second || first.partnerId === second.partnerId) {
+  while (halfQueue.length >= 2 && days.length < totalCycleDays) {
+    const dId = halfQueue.shift();
+    const nId = halfQueue.shift();
+    if (dId === nId) {
       days.push({
         type: "full",
-        dayPartnerId: first.partnerId,
+        dayPartnerId: dId,
         nightPartnerId: null
       });
     } else {
       days.push({
         type: "half",
-        dayPartnerId: first.partnerId,
-        nightPartnerId: second.partnerId
+        dayPartnerId: dId,
+        nightPartnerId: nId
       });
     }
   }
-  return days;
+
+  if (halfQueue.length === 1 && days.length < totalCycleDays) {
+    const soloId = halfQueue.shift();
+    days.push({
+      type: "full",
+      dayPartnerId: soloId,
+      nightPartnerId: null
+    });
+  }
+
+  while (days.length < totalCycleDays) {
+    const fallback = pool[days.length % pool.length];
+    days.push({
+      type: "full",
+      dayPartnerId: fallback.id,
+      nightPartnerId: null
+    });
+  }
+
+  return days.slice(0, totalCycleDays);
 }
 
 function getEffectiveCycleDays() {
   if (Array.isArray(state.dawerCycleDays) && state.dawerCycleDays.length > 0) {
-    return state.dawerCycleDays;
+    return state.dawerCycleDays.slice(0, 10);
   }
   return buildDefaultCycleFromShares();
 }
@@ -2562,11 +2640,27 @@ function ensureCycleInitialized() {
 }
 
 function resetDawerCycleFromShares() {
-  if (!isOperator()) return;
+  if (!isOperator()) {
+    showMessage("توليد الدورة متاح للمشغّل فقط.", "error");
+    return;
+  }
+
+  if (!Array.isArray(state.partners) || state.partners.length === 0) {
+    showMessage("أضف الشركاء ونسبهم أولاً قبل توليد الدورة.", "error");
+    return;
+  }
+
   state.dawerCycleDays = buildDefaultCycleFromShares();
   saveState();
   renderDawerSection();
-  showMessage("تم توليد أيام الدورة من نسب الشركاء.");
+
+  const sel = document.getElementById("cycleDaySelect");
+  if (sel && state.dawerCycleDays.length > 0) {
+    sel.value = "0";
+    loadCycleDayEditor();
+  }
+
+  showMessage(`تم توليد ${state.dawerCycleDays.length} أيام للدورة من نسب الشركاء بتنسيق منظم.`);
 }
 
 function addDawerCycleDay() {
@@ -2680,8 +2774,8 @@ function loadCycleDayEditor() {
   if (summaryEl) {
     summaryEl.textContent =
       item.type === "half"
-        ? `اليوم ${idx + 1} (${mappedDate}): نهار (${dName} - 0.5 يوم) + ليل (${nName} - 0.5 يوم)`
-        : `اليوم ${idx + 1} (${mappedDate}): يوم كامل (${dName} - 1.0 يوم)`;
+        ? `اليوم ${idx + 1} (${mappedDate}): نهار (${dName}) • ليل (${nName})`
+        : `اليوم ${idx + 1} (${mappedDate}): يوم كامل (${dName})`;
   }
 }
 
@@ -2726,20 +2820,20 @@ function renderCycleDaysTable() {
       const pNight = state.partners.find((p) => p.id === d.nightPartnerId);
       const mappedDate = getDateForCycleDayIndex(idx);
 
-      const firstLabel = isEvenCycle ? "ليل (مبدّل)" : "نهار";
-      const secondLabel = isEvenCycle ? "نهار (مبدّل)" : "ليل";
+      const dayPerson = isEvenCycle ? (pNight || pDay) : pDay;
+      const nightPerson = isEvenCycle ? pDay : pNight;
 
       const desc =
-        d.type === "half"
-          ? `${firstLabel}: ${pDay ? pDay.name : "-"} (0.5) | ${secondLabel}: ${pNight ? pNight.name : "-"} (0.5)`
-          : `يوم كامل: ${pDay ? pDay.name : "-"} (1.0)`;
+        d.type === "half" && dayPerson && nightPerson
+          ? `نهار: <strong>${dayPerson.name}</strong> (0.5) • ليل: <strong>${nightPerson.name}</strong> (0.5)`
+          : `يوم كامل: <strong>${dayPerson ? dayPerson.name : "-"}</strong> (1.0)`;
 
       const isFirst = idx === 0;
       const isLast = idx === days.length - 1;
 
       return `
         <tr>
-          <td><strong>اليوم ${idx + 1}</strong> <small class="kpi-sub">(${mappedDate})</small></td>
+          <td style="white-space:nowrap;"><strong>اليوم ${idx + 1}</strong> <span class="kpi-sub">(${mappedDate})</span></td>
           <td>${desc}</td>
           <td class="no-print">
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -2763,15 +2857,15 @@ function buildDawerSchedule() {
     if (d.type === "half" && pDay && pNight) {
       return {
         isShared: true,
-        labelOdd: pDay.name,
-        labelEven: pNight.name,
+        labelOdd: `${pDay.name} / ${pNight.name}`,
+        labelEven: `${pNight.name} / ${pDay.name}`,
         allocationsOdd: [
           { partnerId: pDay.id, shift: "day", weight: 0.5 },
           { partnerId: pNight.id, shift: "night", weight: 0.5 }
         ],
         allocationsEven: [
-          { partnerId: pDay.id, shift: "night", weight: 0.5 },
-          { partnerId: pNight.id, shift: "day", weight: 0.5 }
+          { partnerId: pNight.id, shift: "day", weight: 0.5 },
+          { partnerId: pDay.id, shift: "night", weight: 0.5 }
         ]
       };
     }
@@ -2822,12 +2916,11 @@ function resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses) {
     const nightAlloc = dayInfo.allocations.find((a) => a.shift === "night");
     const dayName = dayAlloc ? formatCompactPartnerDisplay(dayAlloc.partnerId) : "-";
     const nightName = nightAlloc ? formatCompactPartnerDisplay(nightAlloc.partnerId) : "-";
-    return `<div><strong>نهار:</strong> ${dayName}</div><div><strong>ليل:</strong> ${nightName}</div>`;
+    return `<div>نهار: ${dayName} • ليل: ${nightName}</div>`;
   }
 
   if (dayInfo && Array.isArray(dayInfo.allocations) && dayInfo.allocations.length === 1) {
-    const soloName = formatCompactPartnerDisplay(dayInfo.allocations[0].partnerId);
-    return `<div><strong>يوم كامل:</strong> ${soloName}</div>`;
+    return formatCompactPartnerDisplay(dayInfo.allocations[0].partnerId);
   }
 
   const activePartnerIds = [];
@@ -2842,9 +2935,7 @@ function resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses) {
   });
 
   if (activePartnerIds.length > 1) {
-    return activePartnerIds
-      .map((id) => `<div>• ${formatCompactPartnerDisplay(id)}</div>`)
-      .join("");
+    return activePartnerIds.map((id) => formatCompactPartnerDisplay(id)).join(" / ");
   }
 
   if (activePartnerIds.length === 1) {
@@ -3165,9 +3256,7 @@ function getDawerPartnerStatementData(partnerId) {
 
   sortedDates.forEach((d) => {
     const dayInfo = getDawerDayForDate(d, days);
-    const cycleLabel = dayInfo
-      ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
-      : "-";
+    const cycleLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
 
     const alloc = Array.isArray(dayInfo?.allocations)
       ? dayInfo.allocations.find((a) => a.partnerId === partnerId)
@@ -3238,11 +3327,11 @@ function getDawerPartnerStatementData(partnerId) {
 
       const shiftNote = alloc
         ? alloc.shift === "day"
-          ? "وردية نهار (0.5)"
+          ? "نهار (0.5)"
           : alloc.shift === "night"
-            ? "وردية ليل (0.5)"
+            ? "ليل (0.5)"
             : "يوم كامل (1.0)"
-        : "حركة مرتبطة بالشريك";
+        : "مرتبط بالشريك";
 
       const dayNetCash = roundMoney2(partnerDayCash - partnerDayExp);
 
@@ -3257,13 +3346,8 @@ function getDawerPartnerStatementData(partnerId) {
       rows.push({
         date: d,
         cycleLabel,
-        type: "حركة دور / وردية",
-        details: `
-          <div><strong>${shiftNote}</strong></div>
-          <div>المبيعات: ${formatMoney(partnerDaySales)} (المحصّل: ${formatMoney(partnerDayCash)})</div>
-          <div>المصروفات: ${formatMoney(partnerDayExp)}</div>
-          <div>صافي اليوم (بالمحصّل): <strong>${formatMoney(dayNetCash)}</strong></div>
-        `,
+        type: "حركة دور",
+        details: `${shiftNote} • مبيعات: ${formatMoney(partnerDaySales)} • مصروفات: ${formatMoney(partnerDayExp)} • صافي: ${formatMoney(dayNetCash)}`,
         credit: partnerDayCash,
         debit: partnerDayExp,
         ...actionMeta
@@ -3277,8 +3361,8 @@ function getDawerPartnerStatementData(partnerId) {
       rows.push({
         date: d,
         cycleLabel,
-        type: "صرف / مسحوبات",
-        details: `<div>${po.notes || "صرف مستحقات للشريك"}</div>`,
+        type: "صرف",
+        details: po.notes || "صرف مستحقات للشريك",
         credit: 0,
         debit: amt,
         entryType: "payout",
@@ -3481,10 +3565,10 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
 
   if (!visiblePartners.length) {
     if (selectEl) selectEl.innerHTML = `<option value="">-- لا يوجد شريك متاح --</option>`;
-    titleEl.textContent = "كشف حساب شريك (نظام الأدوار)";
-    metaEl.innerHTML = !isOperator()
-      ? `<div class="text-warning">الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص.</div>`
-      : `<div>لا يوجد شركاء مسجلون.</div>`;
+    titleEl.textContent = "كشف حساب شريك";
+    metaEl.textContent = !isOperator()
+      ? "الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص."
+      : "لا يوجد شركاء مسجلون.";
     tbody.innerHTML = `<tr><td colspan="7">لا توجد بيانات متاحة.</td></tr>`;
     return;
   }
@@ -3509,34 +3593,8 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
   if (!data.partner) return;
 
   titleEl.textContent = `كشف حساب الأدوار: ${data.partner.name} (${data.partner.sharePct}%)`;
-  metaEl.innerHTML = `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px;">
-      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="font-size:0.78rem;color:#64748b;">مبيعات الأدوار</div>
-        <strong>${formatMoney(data.salesSum)}</strong>
-      </div>
-      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="font-size:0.78rem;color:#64748b;">المحصّل</div>
-        <strong class="text-success">${formatMoney(data.cashSum)}</strong>
-      </div>
-      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="font-size:0.78rem;color:#64748b;">المصروفات</div>
-        <strong class="text-danger">${formatMoney(data.expensesSum)}</strong>
-      </div>
-      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="font-size:0.78rem;color:#64748b;">المسحوبات</div>
-        <strong class="text-warning">${formatMoney(data.payoutsSum)}</strong>
-      </div>
-      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="font-size:0.78rem;color:#64748b;">الصافي (بالمحصّل)</div>
-        <strong class="${data.netCash >= 0 ? "text-info" : "text-danger"}">${formatMoney(data.netCash)}</strong>
-      </div>
-      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);background:var(--card-bg,#fff);">
-        <div style="font-size:0.78rem;color:#64748b;">الصافي (بالمبيعات)</div>
-        <strong class="${data.netSales >= 0 ? "text-success" : "text-danger"}">${formatMoney(data.netSales)}</strong>
-      </div>
-    </div>
-  `;
+  metaEl.textContent =
+    `مبيعات الأدوار: ${formatMoney(data.salesSum)} • المحصّل: ${formatMoney(data.cashSum)} • المصروفات: ${formatMoney(data.expensesSum)} • المسحوبات: ${formatMoney(data.payoutsSum)} • الصافي (بالمحصّل): ${formatMoney(data.netCash)} • الصافي (بالمبيعات): ${formatMoney(data.netSales)}`;
 
   let quickBox = document.getElementById("dawerPartnerQuickBox");
   if (!quickBox) {
@@ -3633,7 +3691,7 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
         .map(
           (r) => `
       <tr>
-        <td>${r.date}</td>
+        <td style="white-space:nowrap;">${r.date}</td>
         <td>${r.cycleLabel}</td>
         <td>${r.type}</td>
         <td>${r.details}</td>
@@ -3652,7 +3710,7 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="7">واقف (لا توجد حركات أدوار مسجلة لهذا الشريك حتى الآن).</td></tr>`;
+    : `<tr><td colspan="7">واقف</td></tr>`;
 }
 
 function renderDawerDaysAndSummary() {
@@ -3678,14 +3736,11 @@ function renderDawerDaysAndSummary() {
 
   const totalCycleDays = days.length || 1;
   const currentCycleNumber = getCurrentCycleNumber();
-  const swapStatusText =
-    currentCycleNumber % 2 === 0
-      ? `الدورة الحالية: ${currentCycleNumber} (زوجية - تم تبديل ورديات النهار والليل تلقائياً)`
-      : `الدورة الحالية: ${currentCycleNumber} (فردية - ترتيب النهار والليل الأساسي)`;
+  const cycleTypeLabel = currentCycleNumber % 2 === 0 ? "زوجية" : "فردية";
 
   if (ruleInfo) {
     ruleInfo.textContent =
-      `بداية الأدوار: ${state.settings.dawerStartDate || todayISO()} • إجمالي أيام الدورة: ${totalCycleDays} يوم • ${swapStatusText} • النهار (${state.settings.dayShiftStart || "06:00"} - ${state.settings.dayShiftEnd || "18:00"}).`;
+      `بداية الأدوار: ${state.settings.dawerStartDate || todayISO()} • الدورة: ${totalCycleDays} أيام • الدورة الحالية: ${currentCycleNumber} (${cycleTypeLabel})`;
   }
 
   const startStr = state.settings.dawerStartDate || todayISO();
@@ -3833,9 +3888,7 @@ function renderDawerDaysAndSummary() {
       }
     });
 
-    const cycleBadge = dayInfo
-      ? `اليوم ${dayInfo.dayNumberInCycle}/${dayInfo.cycleLen} (دورة ${dayInfo.cycleNumber})`
-      : "-";
+    const cycleBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
 
     if (!isOperator() && scopedPartnerId) {
       const pSales = daySales.filter((s) => s.partnerId === scopedPartnerId);
@@ -3849,7 +3902,7 @@ function renderDawerDaysAndSummary() {
 
       dayRows.push(`
         <tr>
-          <td>${d}</td>
+          <td style="white-space:nowrap;">${d}</td>
           <td>${cycleBadge}</td>
           <td><strong>${getPartnerName(scopedPartnerId)}</strong> ${isStopped ? '<span class="text-warning">(واقف)</span>' : ""}</td>
           <td>${isStopped ? '<span class="text-warning">واقف</span>' : formatMoney(pSalesSum)}</td>
@@ -3862,12 +3915,12 @@ function renderDawerDaysAndSummary() {
     }
 
     const ownerLabel = !hasDayEntries
-      ? `${resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses)} <div class="text-warning" style="font-size:0.8rem;">(واقف - لا يوجد سجل)</div>`
+      ? `${resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses)} <span class="text-warning">(واقف)</span>`
       : resolveIntendedPartnerForDay(d, dayInfo, daySales, dayExpenses);
 
     dayRows.push(`
       <tr>
-        <td>${d}</td>
+        <td style="white-space:nowrap;">${d}</td>
         <td>${cycleBadge}</td>
         <td><strong>${ownerLabel}</strong></td>
         <td>${!hasDayEntries ? '<span class="text-warning">واقف</span>' : formatMoney(salesSum)}</td>
@@ -3914,7 +3967,7 @@ function renderDawerDaysAndSummary() {
           </div>
           ${
             isPartnerStopped
-              ? `<div class="text-warning" style="font-weight:700;padding:8px 0;">واقف (سجله فارغ / لا توجد حركة مسجلة)</div>`
+              ? `<div class="text-warning" style="font-weight:700;padding:8px 0;">واقف</div>`
               : `
           <div style="font-size:0.85rem;line-height:1.65;">
             <div>المبيعات: <strong>${formatMoney(pt.salesTotal)}</strong></div>
@@ -3941,7 +3994,7 @@ function renderDawerDaysAndSummary() {
   if (tbody) {
     tbody.innerHTML = dayRows.length
       ? dayRows.reverse().join("")
-      : `<tr><td colspan="7">واقف (لا توجد أيام مسجلة لهذا الحساب).</td></tr>`;
+      : `<tr><td colspan="7">واقف</td></tr>`;
   }
 }
 
@@ -4233,7 +4286,7 @@ function renderDashboard() {
         .map(
           (item) => `
       <tr>
-        <td>${item.date}</td>
+        <td style="white-space:nowrap;">${item.date}</td>
         <td>${item.type}</td>
         <td>${item.desc}</td>
         <td>${item.partner}</td>
@@ -4263,7 +4316,7 @@ function renderSalesTable() {
           const cust = state.customers.find((c) => c.id === s.customerId);
           return `
         <tr>
-          <td>${s.date}</td>
+          <td style="white-space:nowrap;">${s.date}</td>
           <td>${s.mode === "tanker" ? "وايت" : "ساعة"}</td>
           <td>${cust ? cust.name : "-"}</td>
           <td>${getPartnerName(s.partnerId)}</td>
@@ -4296,7 +4349,7 @@ function renderExpensesTable() {
         .map(
           (ex) => `
       <tr>
-        <td>${ex.date}</td>
+        <td style="white-space:nowrap;">${ex.date}</td>
         <td>${ex.category}</td>
         <td>${getPartnerName(ex.partnerId)}</td>
         <td>${ex.source === "reserve" ? "احتياطي الصيانة" : "تشغيلي"}</td>
@@ -4453,7 +4506,7 @@ function renderPartnersSection() {
           const partner = state.partners.find((p) => p.id === po.partnerId);
           return `
         <tr>
-          <td>${po.date}</td>
+          <td style="white-space:nowrap;">${po.date}</td>
           <td>${partner ? partner.name : "شريك محذوف"}</td>
           <td>${po.notes || "-"}</td>
           <td class="text-warning">${formatMoney(po.amount)}</td>
