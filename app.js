@@ -788,6 +788,11 @@ function getCurrentCycleNumber() {
   return Math.max(1, Math.floor(diffDays / cycleLen) + 1);
 }
 
+function formatCycleLabel(dayInfo) {
+  if (!dayInfo || !dayInfo.cycleNumber || dayInfo.cycleNumber < 1) return "-";
+  return `الدورة ${dayInfo.cycleNumber}`;
+}
+
 function applyCycleDayDateToForms(dateStr) {
   if (!dateStr) return;
   ["saleDate", "expenseDate", "paymentDate", "payoutDate", "dawerSaleDate"].forEach((id) => {
@@ -1471,10 +1476,11 @@ function renderDawerSalesTable() {
   const list = state.sales.filter((s) => {
     if (!isOperator() && (!scopedPartnerId || s.partnerId !== scopedPartnerId)) return false;
     const dayInfo = getDawerDayForDate(s.date, days);
-    const cycleLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "";
+    const cycleNumLabel = formatCycleLabel(dayInfo);
+    const dayNumLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "";
     const cust = state.customers.find((c) => c.id === s.customerId);
     const partnerLabel = getPartnerName(s.partnerId);
-    const hay = `${cycleLabel} ${cust ? cust.name : ""} ${partnerLabel} ${s.detailsText} ${s.notes || ""}`.toLowerCase();
+    const hay = `${cycleNumLabel} ${dayNumLabel} ${cust ? cust.name : ""} ${partnerLabel} ${s.detailsText} ${s.notes || ""}`.toLowerCase();
     return !q || hay.includes(q);
   });
 
@@ -1482,12 +1488,14 @@ function renderDawerSalesTable() {
     ? list
         .map((s) => {
           const dayInfo = getDawerDayForDate(s.date, days);
-          const cycleLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
+          const cycleNumLabel = formatCycleLabel(dayInfo);
+          const dayNumLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
           const cust = state.customers.find((c) => c.id === s.customerId);
           return `
         <tr>
           <td style="white-space:nowrap;">${s.date}</td>
-          <td>${cycleLabel}</td>
+          <td style="white-space:nowrap;">${cycleNumLabel}</td>
+          <td style="white-space:nowrap;">${dayNumLabel}</td>
           <td>${s.mode === "tanker" ? "وايت" : "ساعة"}</td>
           <td>${cust ? cust.name : "-"}</td>
           <td>${getPartnerName(s.partnerId)}</td>
@@ -1504,7 +1512,7 @@ function renderDawerSalesTable() {
         </tr>`;
         })
         .join("")
-    : `<tr><td colspan="10">${!isOperator() && !scopedPartnerId ? "الحساب مقفل: اضغط (دخول شريك) لعرض مبيعات أدوارك." : "لا توجد مبيعات أدوار مسجلة."}</td></tr>`;
+    : `<tr><td colspan="11">${!isOperator() && !scopedPartnerId ? "الحساب مقفل: اضغط (دخول شريك) لعرض مبيعات أدوارك." : "لا توجد مبيعات أدوار مسجلة."}</td></tr>`;
 }
 
 function getExpenseOilPeriodBounds() {
@@ -3256,7 +3264,8 @@ function getDawerPartnerStatementData(partnerId) {
 
   sortedDates.forEach((d) => {
     const dayInfo = getDawerDayForDate(d, days);
-    const cycleLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
+    const cycleNumLabel = formatCycleLabel(dayInfo);
+    const dayNumLabel = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
 
     const alloc = Array.isArray(dayInfo?.allocations)
       ? dayInfo.allocations.find((a) => a.partnerId === partnerId)
@@ -3345,7 +3354,8 @@ function getDawerPartnerStatementData(partnerId) {
 
       rows.push({
         date: d,
-        cycleLabel,
+        cycleNumLabel,
+        dayNumLabel,
         type: "حركة دور",
         details: `${shiftNote} • مبيعات: ${formatMoney(partnerDaySales)} • مصروفات: ${formatMoney(partnerDayExp)} • صافي: ${formatMoney(dayNetCash)}`,
         credit: partnerDayCash,
@@ -3360,7 +3370,8 @@ function getDawerPartnerStatementData(partnerId) {
       payoutsSum = roundMoney2(payoutsSum + amt);
       rows.push({
         date: d,
-        cycleLabel,
+        cycleNumLabel,
+        dayNumLabel,
         type: "صرف",
         details: po.notes || "صرف مستحقات للشريك",
         credit: 0,
@@ -3569,7 +3580,7 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
     metaEl.textContent = !isOperator()
       ? "الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص."
       : "لا يوجد شركاء مسجلون.";
-    tbody.innerHTML = `<tr><td colspan="7">لا توجد بيانات متاحة.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8">لا توجد بيانات متاحة.</td></tr>`;
     return;
   }
 
@@ -3692,7 +3703,8 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
           (r) => `
       <tr>
         <td style="white-space:nowrap;">${r.date}</td>
-        <td>${r.cycleLabel}</td>
+        <td style="white-space:nowrap;">${r.cycleNumLabel}</td>
+        <td style="white-space:nowrap;">${r.dayNumLabel}</td>
         <td>${r.type}</td>
         <td>${r.details}</td>
         <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
@@ -3710,7 +3722,7 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="7">واقف</td></tr>`;
+    : `<tr><td colspan="8">واقف</td></tr>`;
 }
 
 function renderDawerDaysAndSummary() {
@@ -3723,14 +3735,14 @@ function renderDawerDaysAndSummary() {
   if (!isOperator() && !scopedPartnerId) {
     if (ruleInfo) ruleInfo.textContent = "الحساب مقفل: سجّل الدخول كشريك لعرض جدول أدوارك الخاص فقط.";
     if (summaryBox) summaryBox.innerHTML = "";
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7">يرجى تسجيل الدخول كشريك.</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8">يرجى تسجيل الدخول كشريك.</td></tr>`;
     return;
   }
 
   if (!state.partners.length) {
     if (ruleInfo) ruleInfo.textContent = "أضف الشركاء أولاً من تبويب (الشركاء والأرباح) لتوزيع أيام الدورة.";
     if (summaryBox) summaryBox.innerHTML = "";
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7">لا يوجد شركاء مسجلون.</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8">لا يوجد شركاء مسجلون.</td></tr>`;
     return;
   }
 
@@ -3888,7 +3900,8 @@ function renderDawerDaysAndSummary() {
       }
     });
 
-    const cycleBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
+    const cycleNumBadge = formatCycleLabel(dayInfo);
+    const dayNumBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
 
     if (!isOperator() && scopedPartnerId) {
       const pSales = daySales.filter((s) => s.partnerId === scopedPartnerId);
@@ -3903,7 +3916,8 @@ function renderDawerDaysAndSummary() {
       dayRows.push(`
         <tr>
           <td style="white-space:nowrap;">${d}</td>
-          <td>${cycleBadge}</td>
+          <td style="white-space:nowrap;">${cycleNumBadge}</td>
+          <td style="white-space:nowrap;">${dayNumBadge}</td>
           <td><strong>${getPartnerName(scopedPartnerId)}</strong> ${isStopped ? '<span class="text-warning">(واقف)</span>' : ""}</td>
           <td>${isStopped ? '<span class="text-warning">واقف</span>' : formatMoney(pSalesSum)}</td>
           <td class="${isStopped ? "text-warning" : "text-success"}">${isStopped ? "واقف" : formatMoney(pCashSum)}</td>
@@ -3921,7 +3935,8 @@ function renderDawerDaysAndSummary() {
     dayRows.push(`
       <tr>
         <td style="white-space:nowrap;">${d}</td>
-        <td>${cycleBadge}</td>
+        <td style="white-space:nowrap;">${cycleNumBadge}</td>
+        <td style="white-space:nowrap;">${dayNumBadge}</td>
         <td><strong>${ownerLabel}</strong></td>
         <td>${!hasDayEntries ? '<span class="text-warning">واقف</span>' : formatMoney(salesSum)}</td>
         <td class="${!hasDayEntries ? "text-warning" : "text-success"}">${!hasDayEntries ? "واقف" : formatMoney(cashSum)}</td>
@@ -3994,7 +4009,7 @@ function renderDawerDaysAndSummary() {
   if (tbody) {
     tbody.innerHTML = dayRows.length
       ? dayRows.reverse().join("")
-      : `<tr><td colspan="7">واقف</td></tr>`;
+      : `<tr><td colspan="8">واقف</td></tr>`;
   }
 }
 
