@@ -501,6 +501,7 @@ textarea:focus {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: #ffffff;
@@ -510,7 +511,7 @@ textarea:focus {
 table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 540px;
+  min-width: 580px;
   font-size: 0.84rem;
 }
 
@@ -526,10 +527,54 @@ th {
   background: #f1f5f9;
   font-weight: 700;
   color: #334155;
+  white-space: nowrap;
 }
 
 tr:last-child td {
   border-bottom: none;
+}
+
+#recentActivityBody td,
+#recentActivityBody th {
+  padding: 9px 8px;
+  font-size: 0.83rem;
+  vertical-align: middle;
+}
+
+/* منع التفاف الأرقام والعملات وترتيب التفاصيل والإجراءات */
+.num-col,
+.currency-nowrap {
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+td .num-col,
+td .currency-nowrap {
+  text-align: right;
+}
+
+.detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 170px;
+}
+
+.detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
 }
 
 .badge {
@@ -539,6 +584,7 @@ tr:last-child td {
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .text-success {
@@ -591,6 +637,14 @@ tr:last-child td {
     grid-column: 1 / -1;
   }
 
+  .statement-controls {
+    width: 100%;
+  }
+
+  .statement-controls .btn {
+    flex: 1 1 auto;
+  }
+
   .container {
     padding: 10px 10px 28px;
   }
@@ -598,6 +652,29 @@ tr:last-child td {
   .card {
     padding: 12px;
     border-radius: 12px;
+  }
+
+  th,
+  td {
+    padding: 7px 6px;
+    font-size: 0.79rem;
+  }
+
+  .row-actions .btn-sm {
+    padding: 4px 7px;
+    font-size: 0.74rem;
+  }
+}
+
+@media (max-width: 600px) {
+  .table-wrap table {
+    min-width: 580px;
+  }
+
+  #recentActivityBody td,
+  #recentActivityBody th {
+    padding: 8px 6px;
+    font-size: 0.8rem;
   }
 }
 
@@ -611,7 +688,21 @@ tr:last-child td {
     display: none !important;
   }
 
-  body.printing-selective > :not(.print-target):not(.print-parent-tab):not(.print-parent-panel) {
+  body.printing-selective > * {
+    display: none !important;
+  }
+
+  body.printing-selective .print-parent-tab,
+  body.printing-selective .print-parent-tab .print-parent-panel,
+  body.printing-selective .print-target {
+    display: block !important;
+  }
+
+  body.printing-selective .print-parent-tab > :not(.print-parent-panel):not(.print-target) {
+    display: none !important;
+  }
+
+  body.printing-selective .print-parent-panel > :not(.print-target) {
     display: none !important;
   }
 
