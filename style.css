@@ -406,6 +406,51 @@ textarea:focus {
   margin: 10px 0;
 }
 
+/* خانة إجمالي عدد الساعات وصف الإجمالي في الكشوفات */
+.dawer-hours-summary-box {
+  margin: 10px 0;
+}
+
+.dawer-hours-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  border-right: 4px solid #0284c7;
+}
+
+.dawer-hours-label {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.dawer-hours-value {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #0369a1;
+}
+
+.dawer-hours-sub {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #475569;
+  background: #ffffff;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+}
+
+.statement-total-row td {
+  background: #f1f5f9;
+  border-top: 2px solid #94a3b8;
+}
+
 /* الأزرار */
 .btn {
   border: 1px solid transparent;
