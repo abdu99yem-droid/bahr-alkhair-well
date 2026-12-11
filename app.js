@@ -1192,9 +1192,11 @@ function formatMoney(num) {
 }
 
 function formatHours(num) {
-  const val = Math.max(0, Number(num || 0));
-  const rounded = Math.round(val * 100) / 100;
-  return `${rounded.toLocaleString("en-US", { maximumFractionDigits: 2 })} ساعة`;
+  const val = Math.max(0, Number(num) || 0);
+  const totalMinutes = Math.round(val * 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = String(totalMinutes % 60).padStart(2, "0");
+  return `${hours}:${minutes} ساعة دقائق`;
 }
 
 function ensureStatementHoursBox(boxId, anchorEl) {
@@ -1875,7 +1877,7 @@ function renderOilPreviewTable(
 
   if (!state.partners.length) {
     previewBody.innerHTML = `<tr><td colspan="4">أضف الشركاء أولاً لحساب نصيب كل شريك بالساعة.</td></tr>`;
-    if (totalBadge) totalBadge.textContent = "إجمالي الساعات: 0 ساعة";
+    if (totalBadge) totalBadge.textContent = `إجمالي الساعات: ${formatHours(0)}`;
     return;
   }
 
@@ -1909,7 +1911,7 @@ function renderOilPreviewTable(
         ? `الفترة (${fromDate || "البداية"} إلى ${toDate || "اليوم"})`
         : mode === "since_last_oil"
           ? fromDate
-            ? `منذ آخر تغيير زيت (${fromDate}${effectiveOffset > 0 ? ` • بدءاً من الساعة ${effectiveOffset}` : ""})`
+            ? `منذ آخر تغيير زيت (${fromDate}${effectiveOffset > 0 ? ` • بدءاً من ${formatHours(effectiveOffset)}` : ""})`
             : "منذ البداية (لا يوجد تغيير زيت سابق)"
           : "كامل سجل الأدوار";
     rateInfo.textContent =
@@ -1984,13 +1986,13 @@ function distributeOilCostToPartners({
   let lastOilHoursInput = 0;
   if (mode === "since_last_oil" && isOperator()) {
     const entered = prompt(
-      `أدخل رقم ساعة عدّاد تغيير الزيت الحالية (إجمالي الساعات المحتسبة حالياً: ${totalHours} ساعة):`,
+      `أدخل رقم ساعة عدّاد تغيير الزيت الحالية (إجمالي الساعات المحتسبة حالياً: ${formatHours(totalHours)}):`,
       String(totalHours)
     );
     if (entered !== null && entered.trim() !== "") {
-      const parsed = parseFloat(entered.replace("،", "."));
-      if (!Number.isNaN(parsed) && parsed >= 0) {
-        lastOilHoursInput = roundMoney2(parsed);
+      const parsed = parseHoursInputToDecimal(entered);
+      if (parsed >= 0) {
+        lastOilHoursInput = parsed;
       }
     }
   }
@@ -2013,7 +2015,7 @@ function distributeOilCostToPartners({
 
     if (partnerShare <= 0) return;
 
-    const desc = `تغيير زيت (${it.hours} ساعة من ${totalHours} ساعة)${notes ? " - " + notes : ""}`;
+    const desc = `تغيير زيت (${formatHours(it.hours)} من ${formatHours(totalHours)})${notes ? " - " + notes : ""}`;
 
     if (chargeTarget === "payout_oil") {
       state.payouts.unshift({
@@ -2044,7 +2046,7 @@ function distributeOilCostToPartners({
       ? `${fromDate || "البداية"} إلى ${toDate || "اليوم"}`
       : mode === "since_last_oil"
         ? fromDate
-          ? `منذ ${fromDate}${lastOilHoursInput > 0 ? ` (ساعة ${lastOilHoursInput})` : ""}`
+          ? `منذ ${fromDate}${lastOilHoursInput > 0 ? ` (${formatHours(lastOilHoursInput)})` : ""}`
           : "منذ البداية"
         : "كامل السجل";
 
