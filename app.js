@@ -129,7 +129,7 @@ function formatInternationalPhone(rawPhone) {
   if (digits.startsWith("00")) return "+" + digits.slice(2);
   if (digits.startsWith("967")) return "+" + digits;
   if (digits.startsWith("07") && digits.length === 10) return "+967" + digits.slice(1);
-  if (digits.startsWith("7") && digits.length === 9) return "+967" + digits.slice(1);
+  if (digits.startsWith("7") && digits.length === 9) return "+967" + digits;
   return "+" + digits;
 }
 
@@ -1195,6 +1195,28 @@ function formatHours(num) {
   const val = Math.max(0, Number(num || 0));
   const rounded = Math.round(val * 100) / 100;
   return `${rounded.toLocaleString("en-US", { maximumFractionDigits: 2 })} ساعة`;
+}
+
+function ensureStatementHoursBox(boxId, anchorEl) {
+  if (!anchorEl) return null;
+  let box = document.getElementById(boxId);
+  if (!box) {
+    box = document.createElement("div");
+    box.id = boxId;
+    box.className = "dawer-hours-summary-box";
+    anchorEl.insertAdjacentElement("afterend", box);
+  }
+  return box;
+}
+
+function renderStatementHoursCardHtml(totalHours, countLabel) {
+  return `
+    <div class="dawer-hours-card">
+      <span class="dawer-hours-label">إجمالي عدد الساعات</span>
+      <strong class="dawer-hours-value">${formatHours(totalHours)}</strong>
+      <span class="dawer-hours-sub">${countLabel}</span>
+    </div>
+  `;
 }
 
 function isInPeriod(dateStr, period) {
@@ -2296,9 +2318,11 @@ function openStatement(customerId) {
 
   const { totalPurchases, totalPaid, remainingDebt, customerSales, customerPayments } = getCustomerSummary(customerId);
   const rows = [];
+  let totalHours = 0;
 
   customerSales.forEach((s) => {
     const hrs = extractSaleHours(s);
+    if (hrs > 0) totalHours = roundMoney2(totalHours + hrs);
     rows.push({
       date: s.date,
       type: `بيع (${s.mode === "tanker" ? "وايت" : "ساعة"})`,
@@ -2322,15 +2346,28 @@ function openStatement(customerId) {
 
   rows.sort((a, b) => a.date.localeCompare(b.date));
 
+  const metaEl = document.getElementById("statementMeta");
+  const hoursBox = ensureStatementHoursBox("customerStatementHoursBox", metaEl);
+  if (hoursBox) {
+    hoursBox.innerHTML = renderStatementHoursCardHtml(
+      totalHours,
+      `عدد الحركات: ${rows.length}`
+    );
+  }
+
   document.getElementById("statementTitle").textContent = `كشف حساب: ${customer.name}`;
-  document.getElementById("statementMeta").textContent =
-    `${state.settings.wellName} • إجمالي المشتريات: ${formatMoney(totalPurchases)} • المدفوع: ${formatMoney(totalPaid)} • المتبقي: ${formatMoney(remainingDebt)}`;
+  if (metaEl) {
+    metaEl.textContent =
+      `${state.settings.wellName} • إجمالي المشتريات: ${formatMoney(totalPurchases)} • المدفوع: ${formatMoney(totalPaid)} • المتبقي: ${formatMoney(remainingDebt)}`;
+  }
 
   const tbody = document.getElementById("statementTableBody");
-  tbody.innerHTML = rows.length
-    ? rows
-        .map(
-          (r) => `
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="6">لا توجد حركات مسجلة لهذا العميل.</td></tr>`;
+  } else {
+    const rowsHtml = rows
+      .map(
+        (r) => `
       <tr>
         <td>${r.date}</td>
         <td>${r.type}</td>
@@ -2339,9 +2376,20 @@ function openStatement(customerId) {
         <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
         <td class="text-danger">${r.debit ? formatMoney(r.debit) : "-"}</td>
       </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="6">لا توجد حركات مسجلة لهذا العميل.</td></tr>`;
+      )
+      .join("");
+
+    const totalRowHtml = `
+      <tr class="statement-total-row">
+        <td colspan="3"><strong>الإجمالي الكلي</strong></td>
+        <td><strong class="text-info">${formatHours(totalHours)}</strong></td>
+        <td class="text-success"><strong>${formatMoney(totalPaid)}</strong></td>
+        <td class="text-danger"><strong>${formatMoney(totalPurchases)}</strong></td>
+      </tr>
+    `;
+
+    tbody.innerHTML = rowsHtml + totalRowHtml;
+  }
 
   switchSubTab("customers", "statement");
 }
@@ -2732,15 +2780,12 @@ function getSubjectAccountData(subject) {
   });
 
   directExpenses.forEach((ex) => {
-    const oilHoursMatch = String(ex.notes || "").match(/\((\d+(?:\.\d+)?)\s*ساعة/);
-    const expHours = oilHoursMatch ? parseFloat(oilHoursMatch[1]) * weight : 0;
-
     rows.push({
       date: ex.date,
       cycleLabel: getRowCycleLabel(ex.date),
       type: `مصروف (${ex.category})`,
       details: `${ex.notes || ex.category} [${ex.source === "reserve" ? "احتياطي الصيانة" : "تشغيلي"}]${pctTag}`,
-      hoursText: expHours > 0 ? formatHours(expHours) : "-",
+      hoursText: "-",
       credit: 0,
       debit: (Number(ex.amount) || 0) * weight
     });
@@ -2784,6 +2829,7 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
   const tbody = document.getElementById("partnerStatementTableBody");
 
   const subjects = buildStatementSubjects();
+  const hoursBox = ensureStatementHoursBox("partnerStatementHoursBox", metaEl);
 
   if (!subjects.length) {
     if (selectEl) selectEl.innerHTML = `<option value="">-- لا يوجد حساب متاح --</option>`;
@@ -2793,6 +2839,7 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
         ? "الحساب مقفل: اضغط على (دخول شريك) في الأعلى لعرض كشف حسابك الخاص فقط."
         : "لا يوجد شركاء مسجلون لعرض كشف حساب.";
     }
+    if (hoursBox) hoursBox.innerHTML = "";
     if (tbody) tbody.innerHTML = `<tr><td colspan="7">لا توجد بيانات متاحة.</td></tr>`;
     return;
   }
@@ -2825,6 +2872,20 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
   const subject = subjects.find((s) => s.key === resolvedKey) || subjects[0];
   const data = getSubjectAccountData(subject);
 
+  const cyclesText =
+    Array.isArray(data.hoursByCycle) && data.hoursByCycle.length
+      ? data.hoursByCycle
+          .map((c) => `الدورة ${c.cycleNumber}: ${formatHours(c.hours)}`)
+          .join(" | ")
+      : "لا توجد ساعات تشغيل مسجلة";
+
+  if (hoursBox) {
+    hoursBox.innerHTML = renderStatementHoursCardHtml(
+      data.totalWorkHours,
+      cyclesText
+    );
+  }
+
   if (titleEl) {
     titleEl.textContent = `كشف حساب: ${subject.titleName} (${subject.displayPct}%)`;
   }
@@ -2832,22 +2893,21 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
     const shareNote = subject.fromMerged
       ? ` (نسبته ${Math.round(subject.weight * 10000) / 100}% من المدمج)`
       : "";
-    const cyclesText =
-      Array.isArray(data.hoursByCycle) && data.hoursByCycle.length
-        ? data.hoursByCycle
-            .map((c) => `الدورة ${c.cycleNumber}: ${formatHours(c.hours)}`)
-            .join(" | ")
-        : "لا توجد ساعات مسجلة";
 
     metaEl.textContent =
-      `${state.settings.wellName}${shareNote} • إجمالي ساعات العمل العام: ${formatHours(data.totalWorkHours)} (${cyclesText}) • إجمالي مبيعاته: ${formatMoney(data.totalSalesValue)} (محصّل: ${formatMoney(data.totalCashCollected)} | آجل متبقي: ${formatMoney(data.totalRemainingCredit)}) • مصروفاته: ${formatMoney(data.totalDirectExpenses)} • المسحوب: ${formatMoney(data.withdrawn)} • صافي حركته (بالمحصّل): ${formatMoney(data.netDirectCash)} • صافي حركته (بالمبيعات): ${formatMoney(data.netDirectSales)} • حصة الربح (${subject.displayPct}%): ${formatMoney(data.shareProfit)} (المتبقي من الربح: ${formatMoney(data.netProfitDue)})`;
+      `${state.settings.wellName}${shareNote} • إجمالي مبيعاته: ${formatMoney(data.totalSalesValue)} (محصّل: ${formatMoney(data.totalCashCollected)} | آجل متبقي: ${formatMoney(data.totalRemainingCredit)}) • مصروفاته: ${formatMoney(data.totalDirectExpenses)} • المسحوب: ${formatMoney(data.withdrawn)} • صافي حركته (بالمحصّل): ${formatMoney(data.netDirectCash)} • صافي حركته (بالمبيعات): ${formatMoney(data.netDirectSales)} • حصة الربح (${subject.displayPct}%): ${formatMoney(data.shareProfit)} (المتبقي من الربح: ${formatMoney(data.netProfitDue)})`;
   }
 
   if (tbody) {
-    tbody.innerHTML = data.rows.length
-      ? data.rows
-          .map(
-            (r) => `
+    if (!data.rows.length) {
+      tbody.innerHTML = `<tr><td colspan="7">لا توجد حركات مسجلة لهذا الحساب حتى الآن.</td></tr>`;
+    } else {
+      const totalCredit = roundMoney2(data.rows.reduce((sum, r) => sum + (Number(r.credit) || 0), 0));
+      const totalDebit = roundMoney2(data.rows.reduce((sum, r) => sum + (Number(r.debit) || 0), 0));
+
+      const rowsHtml = data.rows
+        .map(
+          (r) => `
       <tr>
         <td style="white-space:nowrap;">${r.date}</td>
         <td style="white-space:nowrap;">${r.cycleLabel || "-"}</td>
@@ -2857,9 +2917,20 @@ function renderPartnerStatement(selectedKeyOrPartnerId = null) {
         <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
         <td class="text-danger">${r.debit ? formatMoney(r.debit) : "-"}</td>
       </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="7">لا توجد حركات مسجلة لهذا الحساب حتى الآن.</td></tr>`;
+        )
+        .join("");
+
+      const totalRowHtml = `
+        <tr class="statement-total-row">
+          <td colspan="4"><strong>الإجمالي الكلي</strong></td>
+          <td style="white-space:nowrap;"><strong class="text-info">${formatHours(data.totalWorkHours)}</strong></td>
+          <td class="text-success"><strong>${formatMoney(totalCredit)}</strong></td>
+          <td class="text-danger"><strong>${formatMoney(totalDebit)}</strong></td>
+        </tr>
+      `;
+
+      tbody.innerHTML = rowsHtml + totalRowHtml;
+    }
   }
 }
 
@@ -3666,14 +3737,17 @@ function getDawerPartnerStatementData(partnerId) {
       let dayHours = 0;
       if (partnerRecordedHourSales.length > 0) {
         dayHours = partnerRecordedHourSales.reduce((acc, s) => acc + extractSaleHours(s), 0);
-      } else {
-        const directOilExp = dayExpenses.find(
-          (ex) => ex.partnerId === partnerId && String(ex.notes || "").match(/\((\d+(?:\.\d+)?)\s*ساعة/)
-        );
-        if (directOilExp) {
-          const mOil = String(directOilExp.notes).match(/\((\d+(?:\.\d+)?)\s*ساعة/);
-          dayHours = mOil ? parseFloat(mOil[1]) || 0 : 0;
-        }
+      } else if (dayInfo && !dayInfo.isShared && alloc) {
+        dayHours = daySales.reduce((acc, s) => acc + extractSaleHours(s), 0);
+      } else if (dayInfo && dayInfo.isShared && alloc) {
+        daySales.forEach((s) => {
+          const hrs = extractSaleHours(s);
+          if (hrs <= 0) return;
+          const flag = isDayShiftTime(s.time);
+          if (flag === true && alloc.shift === "day") dayHours += hrs;
+          else if (flag === false && alloc.shift === "night") dayHours += hrs;
+          else if (flag === null) dayHours += hrs * 0.5;
+        });
       }
       dayHours = Math.round(dayHours * 100) / 100;
       totalHours = Math.round((totalHours + dayHours) * 100) / 100;
@@ -3923,12 +3997,15 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
       ? state.partners.filter((p) => p.id === scopedPartnerId)
       : [];
 
+  const totalBox = ensureStatementHoursBox("dawerTotalHoursBox", metaEl);
+
   if (!visiblePartners.length) {
     if (selectEl) selectEl.innerHTML = `<option value="">-- لا يوجد شريك متاح --</option>`;
     titleEl.textContent = "كشف حساب شريك";
     metaEl.textContent = !isOperator()
       ? "الحساب مقفل: سجّل الدخول كشريك لعرض كشف أدوارك الخاص."
       : "لا يوجد شركاء مسجلون.";
+    if (totalBox) totalBox.innerHTML = "";
     tbody.innerHTML = `<tr><td colspan="9">لا توجد بيانات متاحة.</td></tr>`;
     return;
   }
@@ -3952,9 +4029,23 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
   const data = getDawerPartnerStatementData(resolvedId);
   if (!data.partner) return;
 
+  const rowsHoursSum = roundMoney2(
+    data.rows.reduce((sum, r) => sum + (Number(r.hours) || 0), 0)
+  );
+  const displayedTotalHours = Math.max(data.totalHours || 0, rowsHoursSum);
+  const totalCredit = roundMoney2(data.rows.reduce((sum, r) => sum + (Number(r.credit) || 0), 0));
+  const totalDebit = roundMoney2(data.rows.reduce((sum, r) => sum + (Number(r.debit) || 0), 0));
+
   titleEl.textContent = `كشف حساب الأدوار: ${data.partner.name}`;
   metaEl.textContent =
-    `إجمالي الساعات: ${formatHours(data.totalHours)} • مبيعات الأدوار: ${formatMoney(data.salesSum)} • المحصّل: ${formatMoney(data.cashSum)} • المصروفات: ${formatMoney(data.expensesSum)} • المسحوبات: ${formatMoney(data.payoutsSum)} • الصافي (بالمحصّل): ${formatMoney(data.netCash)} • الصافي (بالمبيعات): ${formatMoney(data.netSales)}`;
+    `مبيعات الأدوار: ${formatMoney(data.salesSum)} • المحصّل: ${formatMoney(data.cashSum)} • المصروفات: ${formatMoney(data.expensesSum)} • المسحوبات: ${formatMoney(data.payoutsSum)} • الصافي (بالمحصّل): ${formatMoney(data.netCash)} • الصافي (بالمبيعات): ${formatMoney(data.netSales)}`;
+
+  if (totalBox) {
+    totalBox.innerHTML = renderStatementHoursCardHtml(
+      displayedTotalHours,
+      `عدد الحركات: ${data.rows.length}`
+    );
+  }
 
   let quickBox = document.getElementById("dawerPartnerQuickBox");
   if (!quickBox) {
@@ -3962,7 +4053,7 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
     quickBox.id = "dawerPartnerQuickBox";
     quickBox.className = "no-print";
     quickBox.style.margin = "10px 0";
-    metaEl.insertAdjacentElement("afterend", quickBox);
+    (totalBox || metaEl).insertAdjacentElement("afterend", quickBox);
   }
 
   const customerOpts = state.customers
@@ -4046,33 +4137,48 @@ function renderDawerPartnerStatement(selectedPartnerId = null) {
     ${formHtml}
   `;
 
-  tbody.innerHTML = data.rows.length
-    ? data.rows
-        .map(
-          (r) => `
-      <tr>
-        <td style="white-space:nowrap;">${r.date}</td>
-        <td style="white-space:nowrap;">${r.cycleNumLabel}</td>
-        <td style="white-space:nowrap;">${r.dayNumLabel}</td>
-        <td>${r.type}</td>
-        <td>${r.details}</td>
-        <td style="white-space:nowrap;"><strong>${r.hoursText || "-"}</strong></td>
-        <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
-        <td class="text-danger">${r.debit ? formatMoney(r.debit) : "-"}</td>
-        <td class="no-print">
-          ${
-            isOperator() && r.entryType && r.entryId
-              ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-light btn-sm" onclick="editDawerEntry('${r.entryType}', '${r.entryId}', '${resolvedId}')">تعديل</button>
-                  <button type="button" class="btn btn-danger btn-sm" onclick="deleteDawerEntry('${r.entryType}', '${r.entryId}', '${resolvedId}')">حذف</button>
-                </div>`
-              : "-"
-          }
-        </td>
-      </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="9">واقف</td></tr>`;
+  if (!data.rows.length) {
+    tbody.innerHTML = `<tr><td colspan="9">واقف</td></tr>`;
+    return;
+  }
+
+  const rowsHtml = data.rows
+    .map(
+      (r) => `
+    <tr>
+      <td style="white-space:nowrap;">${r.date}</td>
+      <td style="white-space:nowrap;">${r.cycleNumLabel}</td>
+      <td style="white-space:nowrap;">${r.dayNumLabel}</td>
+      <td>${r.type}</td>
+      <td>${r.details}</td>
+      <td style="white-space:nowrap;"><strong>${r.hoursText || "-"}</strong></td>
+      <td class="text-success">${r.credit ? formatMoney(r.credit) : "-"}</td>
+      <td class="text-danger">${r.debit ? formatMoney(r.debit) : "-"}</td>
+      <td class="no-print">
+        ${
+          isOperator() && r.entryType && r.entryId
+            ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-light btn-sm" onclick="editDawerEntry('${r.entryType}', '${r.entryId}', '${resolvedId}')">تعديل</button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="deleteDawerEntry('${r.entryType}', '${r.entryId}', '${resolvedId}')">حذف</button>
+              </div>`
+            : "-"
+        }
+      </td>
+    </tr>`
+    )
+    .join("");
+
+  const totalRowHtml = `
+    <tr class="statement-total-row">
+      <td colspan="5"><strong>الإجمالي الكلي</strong></td>
+      <td style="white-space:nowrap;"><strong class="text-info">${formatHours(displayedTotalHours)}</strong></td>
+      <td class="text-success"><strong>${formatMoney(totalCredit)}</strong></td>
+      <td class="text-danger"><strong>${formatMoney(totalDebit)}</strong></td>
+      <td class="no-print">-</td>
+    </tr>
+  `;
+
+  tbody.innerHTML = rowsHtml + totalRowHtml;
 }
 
 function renderDawerDaysAndSummary() {
