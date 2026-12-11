@@ -4729,11 +4729,13 @@ function renderDashboard() {
     .filter((s) => isInPeriod(s.date, activePeriod) && (isOperator() || (scopedPartnerId && s.partnerId === scopedPartnerId)))
     .forEach((s) => {
       const cust = state.customers.find((c) => c.id === s.customerId);
+      const hrs = extractSaleHours(s);
       feed.push({
         date: s.date,
         type: `بيع (${s.mode === "tanker" ? "وايت" : "ساعة"})`,
         desc: `${cust ? cust.name : ""} - ${s.detailsText}`,
         partner: getPartnerName(s.partnerId),
+        hoursText: hrs > 0 ? formatHours(hrs) : "-",
         pay: s.remaining > 0 ? `مدفوع ${formatMoney(s.paidAmount)} / متبقي ${formatMoney(s.remaining)}` : "نقدي",
         amount: s.total,
         cls: "text-success"
@@ -4748,6 +4750,7 @@ function renderDashboard() {
         type: `مصروف (${ex.category})`,
         desc: ex.notes || ex.category,
         partner: getPartnerName(ex.partnerId),
+        hoursText: "-",
         pay: ex.source === "reserve" ? "احتياطي الصيانة" : "تشغيلي",
         amount: -ex.amount,
         cls: "text-danger"
@@ -4755,7 +4758,25 @@ function renderDashboard() {
     });
 
   feed.sort((a, b) => b.date.localeCompare(a.date));
-  document.getElementById("recentActivityBody").innerHTML = feed.slice(0, 10).length
+
+  const tbody = document.getElementById("recentActivityBody");
+  const tableEl = tbody?.closest("table");
+  const headerCells = tableEl?.querySelectorAll("thead th");
+  let hasHoursCol = false;
+
+  if (headerCells && headerCells.length > 0) {
+    hasHoursCol = Array.from(headerCells).some((th) => th.textContent.includes("الساعات"));
+    if (!hasHoursCol && headerCells.length >= 4) {
+      const hoursTh = document.createElement("th");
+      hoursTh.textContent = "الساعات";
+      headerCells[3].insertAdjacentElement("afterend", hoursTh);
+      hasHoursCol = true;
+    }
+  }
+
+  const colSpanCount = hasHoursCol ? 7 : 6;
+
+  tbody.innerHTML = feed.slice(0, 10).length
     ? feed
         .slice(0, 10)
         .map(
@@ -4765,12 +4786,13 @@ function renderDashboard() {
         <td>${item.type}</td>
         <td>${item.desc}</td>
         <td>${item.partner}</td>
+        ${hasHoursCol ? `<td style="white-space:nowrap;"><strong>${item.hoursText}</strong></td>` : ""}
         <td>${item.pay}</td>
         <td class="${item.cls}">${formatMoney(item.amount)}</td>
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="6">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض عملياتك." : "لا توجد عمليات مسجلة بعد."}</td></tr>`;
+    : `<tr><td colspan="${colSpanCount}">${!isOperator() && !scopedPartnerId ? "سجّل الدخول كشريك لعرض عملياتك." : "لا توجد عمليات مسجلة بعد."}</td></tr>`;
 }
 
 function renderSalesTable() {
