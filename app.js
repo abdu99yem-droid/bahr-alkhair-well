@@ -1679,6 +1679,7 @@ function switchSubTab(groupName, subName, preferredOp = null) {
   forceDawerSubNavRowLayout();
   applyRolePermissionsUI();
 }
+
 function ensureSelectivePrintStyle() {
   let styleEl = document.getElementById("selectivePrintOverrideStyle");
   if (!styleEl) {
@@ -1863,8 +1864,8 @@ function formatHours(num) {
   const val = Math.max(0, Number(num) || 0);
   const totalMinutes = Math.round(val * 60);
   const hours = Math.floor(totalMinutes / 60);
-  const minutes = String(totalMinutes % 60).padStart(2, "0");
-  return `<span class="currency-nowrap">${hours}:${minutes} ساعة دقائق</span>`;
+  const minutes = totalMinutes % 60;
+  return `<span class="currency-nowrap">${hours} ساعة و ${minutes} دقيقة</span>`;
 }
 
 function ensureStatementHoursBox(boxId, anchorEl) {
@@ -4426,20 +4427,22 @@ function getDawerPartnerStatementData(partnerId) {
     const dayExpenses = state.expenses.filter((ex) => ex.date === d);
     const dayPayments = state.payments.filter((pm) => pm.date === d && pm.partnerId === partnerId);
 
-    let partnerDaySales = 0;
-    let partnerDayCash = 0;
-    let partnerDayExp = 0;
+    const explicitSales = daySales.filter((s) => s.partnerId === partnerId);
+    const unassignedSales = daySales.filter((s) => !s.partnerId);
+
+    const explicitExp = dayExpenses.filter((ex) => ex.partnerId === partnerId);
+    const unassignedExp = dayExpenses.filter((ex) => !ex.partnerId);
+
+    let partnerDaySales = explicitSales.reduce((a, s) => a + (Number(s.total) || 0), 0);
+    let partnerDayCash = explicitSales.reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
+    let partnerDayExp = explicitExp.reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+    let dayHours = explicitSales.reduce((acc, s) => acc + extractSaleHours(s), 0);
 
     if (dayInfo && !dayInfo.isShared && alloc) {
-      partnerDaySales = daySales.reduce((a, s) => a + (Number(s.total) || 0), 0);
-      partnerDayCash = daySales.reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
-      const unassignedExp = dayExpenses
-        .filter((ex) => !ex.partnerId)
-        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
-      const directExp = dayExpenses
-        .filter((ex) => ex.partnerId === partnerId)
-        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
-      partnerDayExp = unassignedExp + directExp;
+      partnerDaySales += unassignedSales.reduce((a, s) => a + (Number(s.total) || 0), 0);
+      partnerDayCash += unassignedSales.reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
+      partnerDayExp += unassignedExp.reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+      dayHours += unassignedSales.reduce((acc, s) => acc + extractSaleHours(s), 0);
     } else if (dayInfo && dayInfo.isShared && alloc) {
       const splitVal = (items, getVal) => {
         let dayVal = 0;
@@ -4457,55 +4460,22 @@ function getDawerPartnerStatementData(partnerId) {
           : dayVal + unshiftedVal * 0.5;
       };
 
-      const unassignedExpList = dayExpenses.filter((ex) => !ex.partnerId);
-      const directExp = dayExpenses
-        .filter((ex) => ex.partnerId === partnerId)
-        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
-
-      partnerDaySales = splitVal(daySales, (s) => Number(s.total) || 0);
-      partnerDayCash = splitVal(daySales, (s) => Number(s.paidAmount) || 0);
-      partnerDayExp = splitVal(unassignedExpList, (ex) => Number(ex.amount) || 0) + directExp;
-    } else {
-      partnerDaySales = daySales
-        .filter((s) => s.partnerId === partnerId)
-        .reduce((a, s) => a + (Number(s.total) || 0), 0);
-      partnerDayCash = daySales
-        .filter((s) => s.partnerId === partnerId)
-        .reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
-      partnerDayExp = dayExpenses
-        .filter((ex) => ex.partnerId === partnerId)
-        .reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
+      partnerDaySales += splitVal(unassignedSales, (s) => Number(s.total) || 0);
+      partnerDayCash += splitVal(unassignedSales, (s) => Number(s.paidAmount) || 0);
+      partnerDayExp += splitVal(unassignedExp, (ex) => Number(ex.amount) || 0);
+      dayHours += splitVal(unassignedSales, (s) => extractSaleHours(s));
     }
 
     const dayPaymentCash = dayPayments.reduce((a, pm) => a + (Number(pm.amount) || 0), 0);
     partnerDayCash = roundMoney2(partnerDayCash + dayPaymentCash);
     partnerDaySales = roundMoney2(partnerDaySales);
     partnerDayExp = roundMoney2(partnerDayExp);
+    dayHours = Math.round(dayHours * 100) / 100;
 
-    if (partnerDaySales > 0 || partnerDayCash > 0 || partnerDayExp > 0) {
+    if (partnerDaySales > 0 || partnerDayCash > 0 || partnerDayExp > 0 || dayHours > 0) {
       salesSum = roundMoney2(salesSum + partnerDaySales);
       cashSum = roundMoney2(cashSum + partnerDayCash);
       expensesSum = roundMoney2(expensesSum + partnerDayExp);
-
-      const partnerRecordedHourSales = daySales.filter(
-        (s) => s.partnerId === partnerId && extractSaleHours(s) > 0
-      );
-      let dayHours = 0;
-      if (partnerRecordedHourSales.length > 0) {
-        dayHours = partnerRecordedHourSales.reduce((acc, s) => acc + extractSaleHours(s), 0);
-      } else if (dayInfo && !dayInfo.isShared && alloc) {
-        dayHours = daySales.reduce((acc, s) => acc + extractSaleHours(s), 0);
-      } else if (dayInfo && dayInfo.isShared && alloc) {
-        daySales.forEach((s) => {
-          const hrs = extractSaleHours(s);
-          if (hrs <= 0) return;
-          const flag = isDayShiftTime(s.time);
-          if (flag === true && alloc.shift === "day") dayHours += hrs;
-          else if (flag === false && alloc.shift === "night") dayHours += hrs;
-          else if (flag === null) dayHours += hrs * 0.5;
-        });
-      }
-      dayHours = Math.round(dayHours * 100) / 100;
       totalHours = Math.round((totalHours + dayHours) * 100) / 100;
 
       const shiftNote = alloc
@@ -4514,14 +4484,14 @@ function getDawerPartnerStatementData(partnerId) {
           : alloc.shift === "night"
             ? "ليل (0.5)"
             : "يوم كامل (1.0)"
-        : "مرتبط بالشريك";
+        : "مسجل للشريك";
 
       const isAccrual = state.settings.profitBasis === "accrual";
       const dayNet = roundMoney2((isAccrual ? partnerDaySales : partnerDayCash) - partnerDayExp);
       const dayCreditBalance = Math.max(0, roundMoney2(partnerDaySales - partnerDayCash));
 
-      const directSaleForDay = daySales.find((s) => s.partnerId === partnerId);
-      const directExpForDay = dayExpenses.find((ex) => ex.partnerId === partnerId);
+      const directSaleForDay = explicitSales[0];
+      const directExpForDay = explicitExp[0];
       const actionMeta = directSaleForDay
         ? { entryType: "sale", entryId: directSaleForDay.id }
         : directExpForDay
@@ -5067,35 +5037,52 @@ function renderDawerDaysAndSummary() {
       });
     }
 
-    const partnerDirectExp = {};
-    let unassignedExpSum = 0;
-
-    dayExpenses.forEach((ex) => {
-      const amt = Number(ex.amount) || 0;
-      if (ex.partnerId && partnerTotals[ex.partnerId]) {
-        partnerDirectExp[ex.partnerId] = (partnerDirectExp[ex.partnerId] || 0) + amt;
-        partnerTotals[ex.partnerId].hasActivity = true;
-      } else {
-        unassignedExpSum += amt;
-      }
-    });
+    // إسناد الحركات المسجلة صراحةً لصاحبها المباشر
+    const explicitSalesByPartner = {};
+    const explicitCashByPartner = {};
+    const explicitExpByPartner = {};
 
     daySales.forEach((s) => {
       if (s.partnerId && partnerTotals[s.partnerId]) {
+        explicitSalesByPartner[s.partnerId] = (explicitSalesByPartner[s.partnerId] || 0) + (Number(s.total) || 0);
+        explicitCashByPartner[s.partnerId] = (explicitCashByPartner[s.partnerId] || 0) + (Number(s.paidAmount) || 0);
         partnerTotals[s.partnerId].hasActivity = true;
       }
     });
+
+    dayExpenses.forEach((ex) => {
+      if (ex.partnerId && partnerTotals[ex.partnerId]) {
+        explicitExpByPartner[ex.partnerId] = (explicitExpByPartner[ex.partnerId] || 0) + (Number(ex.amount) || 0);
+        partnerTotals[ex.partnerId].hasActivity = true;
+      }
+    });
+
+    Object.keys(partnerTotals).forEach((pid) => {
+      const pSales = explicitSalesByPartner[pid] || 0;
+      const pCash = explicitCashByPartner[pid] || 0;
+      const pExp = explicitExpByPartner[pid] || 0;
+      partnerTotals[pid].salesTotal += pSales;
+      partnerTotals[pid].cashTotal += pCash;
+      partnerTotals[pid].revenueTotal += basis === "total" ? pSales : pCash;
+      partnerTotals[pid].expensesTotal += pExp;
+    });
+
+    // توزيع الحركات غير المحددة بشريك على المجدول في اليوم / الوردية
+    const unassignedSalesList = daySales.filter((s) => !s.partnerId || !partnerTotals[s.partnerId]);
+    const unassignedExpensesList = dayExpenses.filter((ex) => !ex.partnerId || !partnerTotals[ex.partnerId]);
+    const unassignedSalesSum = unassignedSalesList.reduce((a, s) => a + (Number(s.total) || 0), 0);
+    const unassignedCashSum = unassignedSalesList.reduce((a, s) => a + (Number(s.paidAmount) || 0), 0);
+    const unassignedExpSum = unassignedExpensesList.reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
 
     if (dayInfo && Array.isArray(dayInfo.allocations)) {
       if (!dayInfo.isShared) {
         const only = dayInfo.allocations[0];
         if (only && partnerTotals[only.partnerId]) {
-          const totalPartnerExp = unassignedExpSum + (partnerDirectExp[only.partnerId] || 0);
-          const dayRev = basis === "total" ? salesSum : cashSum;
-          partnerTotals[only.partnerId].salesTotal += salesSum;
-          partnerTotals[only.partnerId].cashTotal += cashSum;
-          partnerTotals[only.partnerId].revenueTotal += dayRev;
-          partnerTotals[only.partnerId].expensesTotal += totalPartnerExp;
+          const uRev = basis === "total" ? unassignedSalesSum : unassignedCashSum;
+          partnerTotals[only.partnerId].salesTotal += unassignedSalesSum;
+          partnerTotals[only.partnerId].cashTotal += unassignedCashSum;
+          partnerTotals[only.partnerId].revenueTotal += uRev;
+          partnerTotals[only.partnerId].expensesTotal += unassignedExpSum;
         }
       } else {
         const dayAlloc = dayInfo.allocations.find((a) => a.shift === "day");
@@ -5120,37 +5107,26 @@ function renderDawerDaysAndSummary() {
           };
         };
 
-        const unassignedExpensesList = dayExpenses.filter((ex) => !ex.partnerId || !partnerTotals[ex.partnerId]);
-        const salesSplit = splitByShift(daySales, (s) => s.total);
-        const cashSplit = splitByShift(daySales, (s) => s.paidAmount);
+        const salesSplit = splitByShift(unassignedSalesList, (s) => s.total);
+        const cashSplit = splitByShift(unassignedSalesList, (s) => s.paidAmount);
         const expSplit = splitByShift(unassignedExpensesList, (ex) => ex.amount);
 
         if (dayAlloc && partnerTotals[dayAlloc.partnerId]) {
-          const dExp = expSplit.forDay + (partnerDirectExp[dayAlloc.partnerId] || 0);
           const dRev = basis === "total" ? salesSplit.forDay : cashSplit.forDay;
           partnerTotals[dayAlloc.partnerId].salesTotal += salesSplit.forDay;
           partnerTotals[dayAlloc.partnerId].cashTotal += cashSplit.forDay;
           partnerTotals[dayAlloc.partnerId].revenueTotal += dRev;
-          partnerTotals[dayAlloc.partnerId].expensesTotal += dExp;
+          partnerTotals[dayAlloc.partnerId].expensesTotal += expSplit.forDay;
         }
         if (nightAlloc && partnerTotals[nightAlloc.partnerId]) {
-          const nExp = expSplit.forNight + (partnerDirectExp[nightAlloc.partnerId] || 0);
           const nRev = basis === "total" ? salesSplit.forNight : cashSplit.forNight;
           partnerTotals[nightAlloc.partnerId].salesTotal += salesSplit.forNight;
           partnerTotals[nightAlloc.partnerId].cashTotal += cashSplit.forNight;
           partnerTotals[nightAlloc.partnerId].revenueTotal += nRev;
-          partnerTotals[nightAlloc.partnerId].expensesTotal += nExp;
+          partnerTotals[nightAlloc.partnerId].expensesTotal += expSplit.forNight;
         }
       }
     }
-
-    dayExpenses.forEach((ex) => {
-      if (!ex.partnerId || !partnerTotals[ex.partnerId]) return;
-      const inAlloc = (dayInfo?.allocations || []).some((a) => a.partnerId === ex.partnerId);
-      if (!inAlloc) {
-        partnerTotals[ex.partnerId].expensesTotal += Number(ex.amount) || 0;
-      }
-    });
 
     const cycleNumBadge = formatCycleLabel(dayInfo);
     const dayNumBadge = dayInfo ? `اليوم ${dayInfo.dayNumberInCycle}` : "-";
@@ -5824,10 +5800,10 @@ function handleSettingsSubmit(e) {
 
   saveState();
   renderAll();
-  showMessage("تم حفظ الإعدادات بنجاح.");
+  showMessage("تم حفظ الإعدادات وتحديث الحسابات.");
 }
 
-function exportBackup() {
+function exportDataJSON() {
   if (!isOperator()) {
     showMessage("تصدير النسخة الاحتياطية متاح للمشغّل فقط.", "error");
     return;
@@ -5839,29 +5815,32 @@ function exportBackup() {
   a.download = `well-accounting-backup-${todayISO()}.json`;
   a.click();
   URL.revokeObjectURL(url);
-  showMessage("تم تصدير النسخة الاحتياطية.");
+  showMessage("تم تصدير النسخة الاحتياطية بنجاح.");
 }
 
-function importBackup(e) {
-  if (!isOperator()) return;
-  const file = e.target.files?.[0];
+function importDataJSON(e) {
+  if (!isOperator()) {
+    showMessage("استيراد النسخة الاحتياطية متاح للمشغّل فقط.", "error");
+    e.target.value = "";
+    return;
+  }
+  const file = e.target.files[0];
   if (!file) return;
 
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = (ev) => {
     try {
-      const parsed = JSON.parse(String(reader.result || "{}"));
-      if (!parsed.settings || !Array.isArray(parsed.sales)) {
-        showMessage("ملف النسخة الاحتياطية غير صالح.", "error");
-        return;
+      const parsed = JSON.parse(ev.target.result);
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("ملف غير صالح");
       }
       state = normalizeState(parsed);
       saveState();
       populateSettingsForm();
       renderAll();
-      showMessage("تم استيراد النسخة الاحتياطية بنجاح.");
+      showMessage("تم استيراد البيانات بنجاح.");
     } catch {
-      showMessage("تعذر قراءة ملف النسخة الاحتياطية.", "error");
+      showMessage("تعذر قراءة ملف النسخة الاحتياطية؛ تأكد من صيغة JSON.", "error");
     }
   };
   reader.readAsText(file);
@@ -5873,7 +5852,7 @@ function resetAllData() {
     showMessage("تصفير البيانات متاح للمشغّل فقط.", "error");
     return;
   }
-  if (!confirm("تحذير: سيتم حذف جميع المبيعات والمصروفات والعملاء والشركاء والمدفوعات. هل أنت متأكد؟")) {
+  if (!confirm("تحذير: سيتم مسح جميع المبيعات والمصروفات والعملاء والشركاء نهائياً. هل أنت متأكد؟")) {
     return;
   }
   state = deepClone(DEFAULT_DATA);
@@ -5887,105 +5866,66 @@ function renderAll() {
   document.getElementById("headerWellName").textContent = state.settings.wellName;
   populateAccountingPartnerSelects(todayISO(), false);
   renderDashboard();
+  renderCustomersAndPayments();
   renderSalesTable();
   renderExpensesTable();
-  renderCustomersAndPayments();
   renderPartnersAndPayouts();
   renderDawerSection();
   applyAllSectionPairs(false);
   applyAllSingleFocusSections();
   forceDawerSubNavRowLayout();
   applyRolePermissionsUI();
+  syncTabVisualStates();
 }
 
-function initDefaultDates() {
-  const t = todayISO();
-  ["saleDate", "expenseDate", "paymentDate", "payoutDate", "dawerSaleDate"].forEach((id) => {
+function ensureInitialActiveTab() {
+  const activeTabBtn = document.querySelector(".tab-btn.active");
+  const initialTab = activeTabBtn?.dataset.tab || "dashboard";
+  switchTab(initialTab, false);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const today = todayISO();
+  ["saleDate", "expenseDate", "paymentDate", "payoutDate", "dawerSaleDate", "oilChangeDate"].forEach((id) => {
     const el = document.getElementById(id);
-    if (el && !el.value) el.value = t;
+    if (el) el.value = today;
   });
-  const oilDateEl = document.getElementById("oilChangeDate");
-  if (oilDateEl && !oilDateEl.value) oilDateEl.value = t;
 
   document.getElementById("tankerRate").value = state.settings.defaultTankerRate;
   document.getElementById("hourRate").value = state.settings.defaultHourRate;
-}
+  const dawerTankerRateEl = document.getElementById("dawerTankerRate");
+  const dawerHourRateEl = document.getElementById("dawerHourRate");
+  if (dawerTankerRateEl) dawerTankerRateEl.value = state.settings.defaultTankerRate;
+  if (dawerHourRateEl) dawerHourRateEl.value = state.settings.defaultHourRate;
 
-function normalizeAllSubTabsOnLoad() {
-  const groups = new Set();
-  document.querySelectorAll(".sub-nav[data-group]").forEach((nav) => {
-    if (nav.dataset.group) groups.add(nav.dataset.group);
-  });
-  document.querySelectorAll('[id^="sub-"]').forEach((panel) => {
-    const match = panel.id.match(/^sub-([^-]+)-(.+)$/);
-    if (match) groups.add(match[1]);
-  });
+  populateSettingsForm();
+  ensureInitialActiveTab();
 
-  groups.forEach((groupName) => {
-    const nav = document.querySelector(`.sub-nav[data-group="${groupName}"]`);
-    const activeBtn = nav?.querySelector(".sub-tab-btn.active:not(.hidden)");
-    const firstAllowedBtn = Array.from(nav?.querySelectorAll(".sub-tab-btn") || []).find(
-      (b) => !b.classList.contains("hidden") && !b.disabled
-    );
-    const chosenSub =
-      activeBtn?.dataset.sub ||
-      firstAllowedBtn?.dataset.sub ||
-      (groupName === "dawer" ? "summary" : null);
-
-    if (chosenSub) {
-      switchSubTab(groupName, chosenSub);
-    } else {
-      applySubTabOperations(groupName, "main");
-    }
-  });
-}
-
-function bindEvents() {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  document.querySelectorAll(".sub-nav .sub-tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const groupName = btn.closest(".sub-nav")?.dataset.group;
-      const subName = btn.dataset.sub;
-      if (groupName && subName) {
-        switchSubTab(groupName, subName);
-      }
+  document.querySelectorAll(".sub-nav").forEach((nav) => {
+    const groupName = nav.dataset.group;
+    nav.querySelectorAll(".sub-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchSubTab(groupName, btn.dataset.sub));
     });
   });
 
   document.querySelectorAll("[data-operation-select]").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      const groupName = sel.dataset.operationSelect;
-      if (groupName && sel.value) {
-        switchSubTab(groupName, sel.value);
-      }
+    sel.addEventListener("change", (e) => {
+      const groupName = e.target.dataset.operationSelect;
+      switchSubTab(groupName, e.target.value);
     });
   });
 
   document.querySelectorAll("[data-sub-op], .sub-op-btn[data-target]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const opName = (btn.dataset.subOp || btn.dataset.target || "").trim();
-      const parentPanel = btn.closest(".sub-panel, [data-sub-panel]");
-      let groupName = parentPanel?.closest(".tab-content")?.id?.replace(/^tab-/, "") || "";
-      let subName = parentPanel?.dataset.subPanel || "";
-
-      if (!subName && parentPanel?.id) {
-        const m = parentPanel.id.match(/^sub-([^-]+)-(.+)$/);
-        if (m) {
-          groupName = groupName || m[1];
-          subName = m[2];
-        }
-      }
-
-      if (!groupName) {
-        groupName = btn.closest(".tab-content")?.id?.replace(/^tab-/, "") || "";
-      }
-
-      if (groupName && opName) {
-        selectSubOperation(groupName, subName, opName);
-      }
+      const panel = btn.closest(".sub-panel, [data-sub-panel]");
+      const groupAttr = btn.dataset.group || panel?.dataset.group || panel?.id?.split("-")[1] || "";
+      const subAttr = btn.dataset.sub || panel?.dataset.subPanel || panel?.id?.split("-")[2] || "";
+      selectSubOperation(groupAttr, subAttr, opName);
     });
   });
 
@@ -5994,30 +5934,23 @@ function bindEvents() {
   });
 
   document.getElementById("saleMode").addEventListener("change", toggleSaleModeFields);
-  document.getElementById("tankerCapacityLiters")?.addEventListener("input", calculateSaleTotal);
-  document.getElementById("tankerPricingMode")?.addEventListener("change", calculateSaleTotal);
-  document.getElementById("tankerCount").addEventListener("input", calculateSaleTotal);
-  document.getElementById("tankerRate").addEventListener("input", calculateSaleTotal);
-  document.getElementById("timeStart").addEventListener("change", calcHoursFromTime);
-  document.getElementById("timeEnd").addEventListener("change", calcHoursFromTime);
-  document.getElementById("hoursCount").addEventListener("input", calculateSaleTotal);
-  document.getElementById("hourRate").addEventListener("input", calculateSaleTotal);
-  document.getElementById("salePaymentType").addEventListener("change", togglePaidAmountField);
-  document.getElementById("saleDate")?.addEventListener("change", (e) => {
-    populateAccountingPartnerSelects(e.target.value, true);
+  ["tankerCapacityLiters", "tankerPricingMode", "tankerCount", "tankerRate", "hoursCount"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", calculateSaleTotal);
   });
+  ["timeStart", "timeEnd"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", calcHoursFromTime);
+  });
+  document.getElementById("salePaymentType").addEventListener("change", togglePaidAmountField);
+  document.getElementById("salePaidAmount").addEventListener("input", calculateSaleTotal);
   document.getElementById("saleForm").addEventListener("submit", handleSaleSubmit);
-  document.getElementById("salesSearch").addEventListener("input", renderSalesTable);
 
   document.getElementById("dawerSaleMode")?.addEventListener("change", toggleDawerSaleModeFields);
-  document.getElementById("dawerTankerCapacityLiters")?.addEventListener("input", calculateDawerSaleTotal);
-  document.getElementById("dawerTankerPricingMode")?.addEventListener("change", calculateDawerSaleTotal);
-  document.getElementById("dawerTankerCount")?.addEventListener("input", calculateDawerSaleTotal);
-  document.getElementById("dawerTankerRate")?.addEventListener("input", calculateDawerSaleTotal);
-  document.getElementById("dawerTimeStart")?.addEventListener("change", calcDawerHoursFromTime);
-  document.getElementById("dawerTimeEnd")?.addEventListener("change", calcDawerHoursFromTime);
-  document.getElementById("dawerHoursCount")?.addEventListener("input", calculateDawerSaleTotal);
-  document.getElementById("dawerHourRate")?.addEventListener("input", calculateDawerSaleTotal);
+  ["dawerTankerCapacityLiters", "dawerTankerPricingMode", "dawerTankerCount", "dawerTankerRate", "dawerHoursCount"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", calculateDawerSaleTotal);
+  });
+  ["dawerTimeStart", "dawerTimeEnd"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", calcDawerHoursFromTime);
+  });
   document.getElementById("dawerSalePaymentType")?.addEventListener("change", toggleDawerPaidAmountField);
   document.getElementById("dawerSaleDate")?.addEventListener("change", syncDawerSalePartnerByDate);
   document.getElementById("dawerSaleForm")?.addEventListener("submit", handleDawerSaleSubmit);
@@ -6025,41 +5958,47 @@ function bindEvents() {
 
   document.getElementById("expenseCategory")?.addEventListener("change", toggleExpenseOilDistribution);
   document.getElementById("expenseDistributeByHours")?.addEventListener("change", toggleExpenseOilDistribution);
-  document.getElementById("expenseAmount")?.addEventListener("input", renderExpenseOilPreview);
   document.getElementById("expenseOilPeriodMode")?.addEventListener("change", () => {
     toggleExpenseOilCustomDates();
     renderExpenseOilPreview();
   });
-  document.getElementById("expenseOilFrom")?.addEventListener("change", renderExpenseOilPreview);
-  document.getElementById("expenseOilTo")?.addEventListener("change", renderExpenseOilPreview);
+  ["expenseAmount", "expenseOilFrom", "expenseOilTo"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", renderExpenseOilPreview);
+  });
   document.getElementById("expenseForm").addEventListener("submit", handleExpenseSubmit);
 
   document.getElementById("customerForm").addEventListener("submit", handleCustomerSubmit);
   document.getElementById("paymentForm").addEventListener("submit", handlePaymentSubmit);
   document.getElementById("partnerForm").addEventListener("submit", handlePartnerSubmit);
   document.getElementById("payoutForm").addEventListener("submit", handlePayoutSubmit);
-  document.getElementById("partnerStatementSelect")?.addEventListener("change", (e) => {
-    renderPartnerStatement(e.target.value);
-  });
+  document.getElementById("settingsForm").addEventListener("submit", handleSettingsSubmit);
+
+  document.getElementById("salesSearch").addEventListener("input", renderSalesTable);
+  document.getElementById("dawerBasis")?.addEventListener("change", renderDawerDaysAndSummary);
   document.getElementById("dawerPartnerStatementSelect")?.addEventListener("change", (e) => {
     dawerQuickActionMode = "";
     renderDawerPartnerStatement(e.target.value);
   });
-  document.getElementById("settingsForm").addEventListener("submit", handleSettingsSubmit);
+  document.getElementById("partnerStatementSelect")?.addEventListener("change", (e) => {
+    renderPartnerStatement(e.target.value);
+  });
 
-  document.getElementById("exportBackupBtn").addEventListener("click", exportBackup);
-  document.getElementById("importBackupInput").addEventListener("change", importBackup);
-  document.getElementById("resetAllDataBtn").addEventListener("click", resetAllData);
-}
+  document.getElementById("oilChangeAmount")?.addEventListener("input", renderOilHoursDistribution);
+  document.getElementById("oilPeriodMode")?.addEventListener("change", () => {
+    toggleOilCustomDates();
+    renderOilHoursDistribution();
+  });
+  ["oilPeriodFrom", "oilPeriodTo"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", renderOilHoursDistribution);
+  });
 
-document.addEventListener("DOMContentLoaded", () => {
-  initDefaultDates();
-  populateSettingsForm();
-  bindEvents();
-  normalizeAllSubTabsOnLoad();
+  document.getElementById("exportJsonBtn").addEventListener("click", exportDataJSON);
+  document.getElementById("importJsonInput").addEventListener("change", importDataJSON);
+  document.getElementById("resetAllBtn").addEventListener("click", resetAllData);
+
+  initRealtimeSync();
   renderAll();
   applyAllSectionPairs(true);
   applyAllSingleFocusSections();
   forceDawerSubNavRowLayout();
-  initRealtimeSync();
 });
