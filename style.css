@@ -51,6 +51,10 @@ body {
   display: none !important;
 }
 
+.full-width {
+  grid-column: 1 / -1;
+}
+
 .currency-nowrap {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -91,14 +95,16 @@ body {
   flex-wrap: wrap;
 }
 
-.brand-title {
+.brand-title,
+.app-title {
   margin: 0;
   font-size: 1.18rem;
   font-weight: 800;
   line-height: 1.35;
 }
 
-.brand-subtitle {
+.brand-subtitle,
+.subtitle {
   margin: 2px 0 0;
   font-size: 0.82rem;
   color: #e0f2fe;
@@ -125,8 +131,9 @@ body {
   max-width: 100%;
 }
 
-/* التبويبات الرئيسية - منفصلة ومرتبة في شبكة متناسقة */
-.main-nav {
+/* التبويبات الرئيسية */
+.main-nav,
+.tabs-nav {
   max-width: 1200px;
   margin: 12px auto 0;
   padding: 8px;
@@ -243,6 +250,7 @@ body {
 
 /* الحاوية الرئيسية والبطاقات */
 .app-container,
+.container,
 main {
   max-width: 1200px;
   margin: 12px auto 0;
@@ -267,6 +275,24 @@ main {
   box-shadow: var(--shadow-sm);
 }
 
+.card-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.card-header-row h2,
+.card-header-row h3 {
+  margin: 0 !important;
+  padding-bottom: 0 !important;
+  border-bottom: none !important;
+}
+
 .card h2,
 .card h3,
 .panel h2,
@@ -279,10 +305,22 @@ main {
   border-bottom: 1px solid var(--border-soft);
 }
 
+.rule-box {
+  background: var(--bg-soft);
+  border: 1px solid var(--border-soft);
+  border-right: 3px solid var(--primary);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 0.85rem;
+  color: var(--text-main);
+}
+
 /* شرائح الفترات */
 .period-bar,
 .chips-row {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 12px;
@@ -327,6 +365,8 @@ main {
   border-radius: var(--radius-md);
   padding: 14px;
   box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
 }
 
 .kpi-card:nth-child(2) {
@@ -396,7 +436,8 @@ main {
 }
 
 /* النماذج والحقول */
-.form-grid {
+.form-grid,
+.grid-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
@@ -427,6 +468,11 @@ textarea {
   font-family: inherit;
   font-size: 0.9rem;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.search-input {
+  min-width: 200px;
+  max-width: 280px;
 }
 
 input:focus,
@@ -503,10 +549,12 @@ input[readonly] {
 }
 
 .actions-grid,
-.row-actions {
+.row-actions,
+.header-actions {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  align-items: center;
 }
 
 /* الشارات */
@@ -534,6 +582,7 @@ input[readonly] {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: #ffffff;
@@ -542,7 +591,7 @@ input[readonly] {
 table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 640px;
+  min-width: 760px;
 }
 
 th,
@@ -559,6 +608,7 @@ thead th {
   font-weight: 800;
   font-size: 0.84rem;
   border-bottom: 2px solid #bae6fd;
+  white-space: nowrap;
 }
 
 tbody tr:nth-child(even) {
@@ -593,11 +643,12 @@ tr.statement-total-row td {
     font-size: 14px;
   }
 
-  .main-nav {
+  .main-nav,
+  .tabs-nav {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
     padding: 6px;
-    margin: 10px 12px 0;
+    margin: 10px 0 0;
   }
 
   .tab-btn {
@@ -624,6 +675,11 @@ tr.statement-total-row td {
     width: 100%;
   }
 
+  .search-input {
+    max-width: 100%;
+    width: 100%;
+  }
+
   .card,
   .panel {
     padding: 12px;
@@ -634,9 +690,26 @@ tr.statement-total-row td {
   body {
     background: #ffffff !important;
     padding: 0 !important;
+    font-size: 13px;
   }
 
+  .app-header,
   .no-print {
     display: none !important;
+  }
+
+  .card,
+  .panel {
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .table-wrap {
+    overflow: visible !important;
+    border: none !important;
+  }
+
+  table {
+    min-width: 100% !important;
   }
 }
