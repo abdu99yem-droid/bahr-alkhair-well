@@ -177,13 +177,6 @@ const activeExclusiveDetails = {};
 const sectionPairModes = {};
 const singleFocusState = {};
 
-const DAWER_SUBTAB_OPERATIONS = [
-  { key: "sales", label: "تسجيل مبيعات الدور", subTab: "sales" },
-  { key: "cycle", label: "إعداد الدورة والورديات", subTab: "cycle" },
-  { key: "oil", label: "توزيع تكلفة الزيت بالساعة", subTab: "oil" },
-  { key: "summary", label: "ملخص وحساب الأدوار", subTab: "summary" }
-];
-
 const SECTION_PAIR_CONFIGS = [
   {
     key: "dawer-sales",
@@ -1251,6 +1244,7 @@ function applyRolePermissionsUI() {
     "تصفير",
     "إضافة يوم",
     "توليد من النسب",
+    "إعادة توزيع الدورة من النسب",
     "اعتماد وترحيل",
     "طرق الدخول"
   ];
@@ -3943,7 +3937,6 @@ function buildDefaultCycleFromShares() {
     cursor += 1;
   }
 
-  cursor = sortedByRem.length - 1;
   while (currentHalfs > 20 && allocations.length > 0) {
     const target = allocations.find((a) => a.halfUnits > 0) || allocations.find((a) => a.fullDays > 0);
     if (!target) break;
@@ -3954,22 +3947,30 @@ function buildDefaultCycleFromShares() {
       target.halfUnits += 1;
     }
     currentHalfs = calcTotalHalfs();
-    cursor -= 1;
   }
 
+  const fullQueues = allocations.map((a) => ({
+    partnerId: a.partnerId,
+    remaining: a.fullDays
+  }));
   const days = [];
 
-  allocations.forEach((a) => {
-    for (let i = 0; i < a.fullDays; i++) {
-      if (days.length < totalCycleDays) {
+  let addedInPass = true;
+  while (days.length < totalCycleDays && addedInPass) {
+    addedInPass = false;
+    for (const q of fullQueues) {
+      if (days.length >= totalCycleDays) break;
+      if (q.remaining > 0) {
         days.push({
           type: "full",
-          dayPartnerId: a.partnerId,
+          dayPartnerId: q.partnerId,
           nightPartnerId: null
         });
+        q.remaining -= 1;
+        addedInPass = true;
       }
     }
-  });
+  }
 
   const halfQueue = [];
   allocations.forEach((a) => {
@@ -4194,6 +4195,21 @@ function renderCycleDaysTable() {
     return;
   }
 
+  const cycleCard = tbody.closest(".card, .panel, .box, section");
+  if (cycleCard && !document.getElementById("recalcCycleFromSharesBtn")) {
+    const h2 = cycleCard.querySelector("h2");
+    if (h2) {
+      const btn = document.createElement("button");
+      btn.id = "recalcCycleFromSharesBtn";
+      btn.type = "button";
+      btn.className = "btn btn-light btn-sm no-print";
+      btn.style.marginRight = "8px";
+      btn.textContent = "إعادة توزيع الدورة من النسب";
+      btn.onclick = () => resetDawerCycleFromShares();
+      h2.insertAdjacentElement("afterend", btn);
+    }
+  }
+
   const currentCycleNumber = getCurrentCycleNumber();
   const isEvenCycle = currentCycleNumber % 2 === 0;
 
@@ -4206,10 +4222,10 @@ function renderCycleDaysTable() {
       const dayPerson = isEvenCycle ? (pNight || pDay) : pDay;
       const nightPerson = isEvenCycle ? pDay : pNight;
 
-      const desc =
-        d.type === "half" && dayPerson && nightPerson
-          ? `<div class="detail-stack"><div class="detail-line">نهار: <strong>${escapeHtml(dayPerson.name)}</strong> <span class="currency-nowrap">(0.5)</span></div><div class="detail-line">ليل: <strong>${escapeHtml(nightPerson.name)}</strong> <span class="currency-nowrap">(0.5)</span></div></div>`
-          : `يوم كامل: <strong>${escapeHtml(dayPerson ? dayPerson.name : "-")}</strong> <span class="currency-nowrap">(1.0)</span>`;
+      const isHalf = d.type === "half" && dayPerson && nightPerson;
+      const desc = isHalf
+        ? `<div class="detail-stack"><div class="detail-line">نهار: <strong>${escapeHtml(dayPerson.name)}</strong> <span class="currency-nowrap">(0.5)</span></div><div class="detail-line">ليل: <strong>${escapeHtml(nightPerson.name)}</strong> <span class="currency-nowrap">(0.5)</span></div></div>`
+        : `يوم كامل: <strong>${escapeHtml(dayPerson ? dayPerson.name : "-")}</strong> <span class="currency-nowrap">(1.0)</span>`;
 
       const isFirst = idx === 0;
       const isLast = idx === days.length - 1;
@@ -5801,55 +5817,21 @@ function renderPartnersAndPayouts() {
               .filter((po) => po.partnerId === p.id)
               .reduce((a, po) => a + po.amount, 0);
             const remaining = shareProfit - withdrawn;
-
-            const directSales = state.sales.filter((s) => s.partnerId === p.id);
-            const directPayments = state.payments.filter((pm) => pm.partnerId === p.id);
-            const directExpenses = state.expenses.filter((ex) => ex.partnerId === p.id);
-
-            const partnerSalesTotal = directSales.reduce((a, s) => a + (Number(s.total) || 0), 0);
-            const partnerCashCollected =
-              directSales.reduce((a, s) => a + (Number(s.paidAmount) || 0), 0) +
-              directPayments.reduce((a, pm) => a + (Number(pm.amount) || 0), 0);
-            const partnerCreditRemaining = Math.max(0, partnerSalesTotal - partnerCashCollected);
-            const partnerDirectExpenses = directExpenses.reduce((a, ex) => a + (Number(ex.amount) || 0), 0);
-            const partnerNetSales = partnerSalesTotal - partnerDirectExpenses - withdrawn;
-            const partnerNetCash = partnerCashCollected - partnerDirectExpenses - withdrawn;
-
-            const members = getPartnerMembers(p);
-            const isMerged = members.length > 1 || String(p.name || "").includes("+");
-            const membersBreakdownHtml = isMerged
-              ? `<div class="detail-stack" style="margin-top:4px;">${members
-                  .map((mem) => {
-                    const mPct = Number(mem.sharePct) || 0;
-                    const mProfit = (partnerPool * mPct) / 100;
-                    return `<div class="detail-line">• <strong>${escapeHtml(mem.name)}</strong>: ${mPct}% <span class="text-info">(${formatMoney(mProfit)})</span></div>`;
-                  })
-                  .join("")}</div>`
-              : "";
+            const hasMergedMembers = getPartnerMembers(p).length > 1 || String(p.name || "").includes("+");
 
             return `
           <tr>
-            <td>
-              <strong>${escapeHtml(p.name)}</strong>
-              ${membersBreakdownHtml}
-            </td>
+            <td><strong>${escapeHtml(p.name)}</strong></td>
             <td>${p.sharePct}%</td>
-            <td>
-              <div class="detail-stack">
-                <div class="detail-line">المبيعات: <strong>${formatMoney(partnerSalesTotal)}</strong> (محصّل: <span class="text-success">${formatMoney(partnerCashCollected)}</span> | آجل: <span class="text-warning">${formatMoney(partnerCreditRemaining)}</span>)</div>
-                <div class="detail-line">مصروفاته: <strong class="text-danger">${formatMoney(partnerDirectExpenses)}</strong> • المسحوب: <strong class="text-warning">${formatMoney(withdrawn)}</strong></div>
-                <div class="detail-line">المتبقي النقدي: <strong class="${partnerNetCash >= 0 ? "text-success" : "text-danger"}">${formatMoney(partnerNetCash)}</strong> • المتبقي بالمبيعات: <strong class="${partnerNetSales >= 0 ? "text-info" : "text-danger"}">${formatMoney(partnerNetSales)}</strong></div>
-              </div>
-            </td>
             <td>${formatMoney(shareProfit)}</td>
             <td class="text-warning">${formatMoney(withdrawn)}</td>
             <td class="${remaining >= 0 ? "text-success" : "text-danger"}"><strong>${formatMoney(remaining)}</strong></td>
+            <td class="no-print"><button class="btn btn-light btn-sm" onclick="openPartnerStatement('${p.id}')">كشف حساب</button></td>
             <td class="no-print">
               <div class="row-actions">
-                <button class="btn btn-light btn-sm" onclick="openPartnerStatement('${p.id}')">كشف حساب</button>
                 <button class="btn btn-light btn-sm" onclick="editPartnerShare('${p.id}')">تعديل النسبة</button>
-                ${isMerged ? `<button class="btn btn-light btn-sm" onclick="editMergedMembersShares('${p.id}')">نسب الأعضاء</button>` : ""}
-                <button class="btn btn-light btn-sm" onclick="mergePartnerWith('${p.id}')">دمج نسبة</button>
+                ${hasMergedMembers ? `<button class="btn btn-light btn-sm" onclick="editMergedMembersShares('${p.id}')">توزيع المدمج</button>` : ""}
+                <button class="btn btn-light btn-sm" onclick="mergePartnerWith('${p.id}')">دمج</button>
                 <button class="btn btn-light btn-sm" onclick="configurePartnerAuthOptions('${p.id}')">طرق الدخول</button>
                 <button class="btn btn-danger btn-sm" onclick="deletePartner('${p.id}')">حذف</button>
               </div>
@@ -5857,81 +5839,60 @@ function renderPartnersAndPayouts() {
           </tr>`;
           })
           .join("")
-      : `<tr><td colspan="7">لا يوجد شركاء مضافون بعد.</td></tr>`;
+      : `<tr><td colspan="7">لا يوجد شركاء مسجلون.</td></tr>`;
   }
 
-  const payBody = document.getElementById("payoutsTableBody");
+  const payoutsTbody = document.getElementById("payoutsTableBody");
   const visiblePayouts = isOperator()
     ? state.payouts
     : scopedPartnerId
       ? state.payouts.filter((po) => po.partnerId === scopedPartnerId)
       : [];
 
-  if (!isOperator() && !scopedPartnerId) {
-    payBody.innerHTML = `<tr><td colspan="5">الحساب مقفل: اضغط على (دخول شريك) في الأعلى لعرض مسحوباتك فقط.</td></tr>`;
-  } else {
-    payBody.innerHTML = visiblePayouts.length
-      ? visiblePayouts
-          .map((po) => {
-            const p = state.partners.find((x) => x.id === po.partnerId);
-            return `
-          <tr>
-            <td>${escapeHtml(po.date)}</td>
-            <td>${escapeHtml(p ? p.name : "شريك محذوف")}</td>
-            <td>${escapeHtml(po.notes || "-")}</td>
-            <td class="text-warning">${formatMoney(po.amount)}</td>
-            <td class="no-print">
-              <div class="row-actions">
-                <button class="btn btn-light btn-sm" onclick="editPayoutEntry('${po.id}')">تعديل</button>
-                <button class="btn btn-danger btn-sm" onclick="deletePayout('${po.id}')">حذف</button>
-              </div>
-            </td>
-          </tr>`;
-          })
-          .join("")
-      : `<tr><td colspan="5">لا توجد عمليات صرف مسجلة.</td></tr>`;
-  }
+  payoutsTbody.innerHTML = visiblePayouts.length
+    ? visiblePayouts
+        .map((po) => {
+          const p = state.partners.find((x) => x.id === po.partnerId);
+          return `
+        <tr>
+          <td>${escapeHtml(po.date)}</td>
+          <td>${escapeHtml(p ? p.name : "شريك محذوف")}</td>
+          <td>${escapeHtml(po.notes || "-")}</td>
+          <td class="text-warning">${formatMoney(po.amount)}</td>
+          <td class="no-print">
+            <div class="row-actions">
+              <button class="btn btn-light btn-sm" onclick="editPayoutEntry('${po.id}')">تعديل</button>
+              <button class="btn btn-danger btn-sm" onclick="deletePayout('${po.id}')">حذف</button>
+            </div>
+          </td>
+        </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="5">${!isOperator() && !scopedPartnerId ? "الحساب مقفل: اضغط (دخول شريك) لعرض مسحوباتك." : "لا توجد عمليات صرف مسجلة."}</td></tr>`;
 
   renderPartnerStatement();
+  toggleDawerProfitDistribution();
   applyAllSingleFocusSections();
 }
 
 function populateSettingsForm() {
-  document.getElementById("wellName").value = state.settings.wellName;
-  document.getElementById("currency").value = state.settings.currency;
-  document.getElementById("profitBasis").value = state.settings.profitBasis;
-  document.getElementById("reservePct").value = state.settings.reservePct;
-  document.getElementById("defaultTankerRate").value = state.settings.defaultTankerRate;
-  document.getElementById("defaultHourRate").value = state.settings.defaultHourRate;
-  const startDateEl = document.getElementById("dawerStartDate");
-  if (startDateEl) startDateEl.value = state.settings.dawerStartDate || todayISO();
-  const shiftStartEl = document.getElementById("dayShiftStart");
-  const shiftEndEl = document.getElementById("dayShiftEnd");
-  if (shiftStartEl) shiftStartEl.value = state.settings.dayShiftStart || "06:00";
-  if (shiftEndEl) shiftEndEl.value = state.settings.dayShiftEnd || "18:00";
+  document.getElementById("wellNameInput").value = state.settings.wellName;
+  document.getElementById("currencyInput").value = state.settings.currency;
+  document.getElementById("profitBasisInput").value = state.settings.profitBasis;
+  document.getElementById("reservePctInput").value = state.settings.reservePct;
+  document.getElementById("defaultTankerRateInput").value = state.settings.defaultTankerRate;
+  document.getElementById("defaultHourRateInput").value = state.settings.defaultHourRate;
 }
 
 function handleSettingsSubmit(e) {
   e.preventDefault();
-  if (!isOperator()) {
-    showMessage("تعديل الإعدادات متاح للمشغّل فقط.", "error");
-    return;
-  }
-  state.settings = {
-    ...state.settings,
-    wellName: document.getElementById("wellName").value.trim() || "بئر الخير للمياه",
-    currency: document.getElementById("currency").value.trim() || "ر.ي",
-    profitBasis: document.getElementById("profitBasis").value,
-    reservePct: Math.max(0, Math.min(90, parseFloat(document.getElementById("reservePct").value) || 0)),
-    defaultTankerRate: Math.max(0, parseFloat(document.getElementById("defaultTankerRate").value) || 0),
-    defaultHourRate: Math.max(0, parseFloat(document.getElementById("defaultHourRate").value) || 0),
-    dawerStartDate:
-      document.getElementById("dawerStartDate")?.value || state.settings.dawerStartDate || todayISO(),
-    dayShiftStart:
-      document.getElementById("dayShiftStart")?.value || state.settings.dayShiftStart || "06:00",
-    dayShiftEnd:
-      document.getElementById("dayShiftEnd")?.value || state.settings.dayShiftEnd || "18:00"
-  };
+  if (!isOperator()) return;
+  state.settings.wellName = document.getElementById("wellNameInput").value.trim() || "بئر الخير للمياه";
+  state.settings.currency = document.getElementById("currencyInput").value.trim() || "ر.ي";
+  state.settings.profitBasis = document.getElementById("profitBasisInput").value;
+  state.settings.reservePct = Math.max(0, Math.min(90, parseFloat(document.getElementById("reservePctInput").value) || 0));
+  state.settings.defaultTankerRate = Math.max(0, parseFloat(document.getElementById("defaultTankerRateInput").value) || 0);
+  state.settings.defaultHourRate = Math.max(0, parseFloat(document.getElementById("defaultHourRateInput").value) || 0);
 
   saveState();
   renderAll();
@@ -5939,10 +5900,6 @@ function handleSettingsSubmit(e) {
 }
 
 function exportBackup() {
-  if (!isOperator()) {
-    showMessage("تصدير النسخة الاحتياطية متاح للمشغّل فقط.", "error");
-    return;
-  }
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -5950,21 +5907,19 @@ function exportBackup() {
   a.download = `well-accounting-backup-${todayISO()}.json`;
   a.click();
   URL.revokeObjectURL(url);
-  showMessage("تم تصدير النسخة الاحتياطية.");
 }
 
 function importBackup(e) {
-  if (!isOperator()) {
-    showMessage("استيراد النسخة الاحتياطية متاح للمشغّل فقط.", "error");
-    e.target.value = "";
-    return;
-  }
-  const file = e.target.files?.[0];
+  if (!isOperator()) return;
+  const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const parsed = JSON.parse(String(reader.result || ""));
+      const parsed = JSON.parse(reader.result);
+      if (!parsed || !Array.isArray(parsed.sales) || !Array.isArray(parsed.partners)) {
+        throw new Error("Invalid format");
+      }
       state = normalizeState(parsed);
       saveState();
       populateSettingsForm();
@@ -5979,13 +5934,8 @@ function importBackup(e) {
 }
 
 function resetAllData() {
-  if (!isOperator()) {
-    showMessage("تصفير البيانات متاح للمشغّل فقط.", "error");
-    return;
-  }
-  if (!confirm("تحذير: سيتم حذف جميع المبيعات والمصروفات والعملاء والشركاء نهائياً. هل أنت متأكد؟")) {
-    return;
-  }
+  if (!isOperator()) return;
+  if (!confirm("تحذير: سيتم حذف جميع المبيعات والمصروفات والعملاء والشركاء. هل أنت متأكد؟")) return;
   state = deepClone(DEFAULT_DATA);
   saveState();
   populateSettingsForm();
@@ -5993,25 +5943,20 @@ function resetAllData() {
   showMessage("تم تصفير جميع البيانات.");
 }
 
-function renderHeaderBrand() {
-  document.getElementById("headerWellName").textContent = state.settings.wellName;
-  document.title = `${state.settings.wellName} - نظام المحاسبة والمبيعات`;
-}
-
 function renderAll() {
-  renderHeaderBrand();
-  populateAccountingPartnerSelects(todayISO(), false);
+  document.getElementById("headerWellName").textContent = state.settings.wellName;
+  populateAccountingPartnerSelects(document.getElementById("saleDate")?.value || todayISO(), false);
   renderDashboard();
-  renderCustomersAndPayments();
   renderSalesTable();
   renderExpensesTable();
+  renderCustomersAndPayments();
   renderPartnersAndPayouts();
   renderDawerSection();
   applyAllSectionPairs(false);
   applyAllSingleFocusSections();
-  forceDawerSubNavRowLayout();
-  ensureDawerContentVisible();
   applyRolePermissionsUI();
+  forceDawerSubNavRowLayout();
+  syncTabVisualStates();
 }
 
 function bindEvents() {
@@ -6020,179 +5965,155 @@ function bindEvents() {
   });
 
   document.querySelectorAll(".sub-nav .sub-tab-btn").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const group =
-        btn.dataset.group ||
-        btn.closest(".sub-nav")?.dataset.group ||
-        btn.closest(".tab-content")?.id?.replace(/^tab-/, "");
-      const sub = btn.dataset.sub;
-      if (group && sub) {
-        switchSubTab(group, sub);
+    btn.addEventListener("click", () => {
+      const nav = btn.closest(".sub-nav");
+      const groupName = nav?.dataset.group;
+      const subName = btn.dataset.sub;
+      if (groupName && subName) {
+        switchSubTab(groupName, subName);
       }
     });
   });
 
-  document.querySelectorAll("[data-sub-op], .sub-op-btn[data-target]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const opKey = (btn.dataset.subOp || btn.dataset.target || "").trim();
-      const group =
-        btn.dataset.group ||
-        btn.closest(".sub-nav")?.dataset.group ||
-        btn.closest(".tab-content")?.id?.replace(/^tab-/, "") ||
-        "dawer";
-      const sub =
-        btn.dataset.sub ||
-        btn.closest(".sub-panel")?.dataset.subPanel ||
-        btn.closest(".sub-panel")?.id?.replace(new RegExp(`^sub-${group}-`), "") ||
-        document.querySelector(`.sub-nav[data-group="${group}"] .sub-tab-btn.active`)?.dataset.sub ||
-        "main";
-      if (opKey) {
-        selectSubOperation(group, sub, opKey);
+  document.querySelectorAll("[data-operation-select]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const groupName = sel.dataset.operationSelect;
+      const chosenSub = sel.value;
+      if (groupName && chosenSub) {
+        switchSubTab(groupName, chosenSub);
       }
     });
   });
 
-  document.querySelectorAll("[data-operation-select]").forEach((selectEl) => {
-    selectEl.addEventListener("change", () => {
-      const groupName = selectEl.dataset.operationSelect;
-      if (groupName && selectEl.value) {
-        switchSubTab(groupName, selectEl.value);
-      }
-    });
+  document.addEventListener("click", (ev) => {
+    const opBtn = ev.target.closest("[data-sub-op], .sub-op-btn[data-target]");
+    if (!opBtn) return;
+    const opName = (opBtn.dataset.subOp || opBtn.dataset.target || "").trim();
+    if (!opName) return;
+
+    const panel = opBtn.closest(".sub-panel, [data-sub-panel]");
+    const tabSec = opBtn.closest(".tab-content");
+    const groupName =
+      panel?.id?.match(/^sub-([^-]+)-/)?.[1] ||
+      tabSec?.id?.replace(/^tab-/, "") ||
+      "main";
+    const subName =
+      panel?.dataset?.subPanel ||
+      panel?.id?.replace(new RegExp(`^sub-${groupName}-`), "") ||
+      "main";
+
+    ev.preventDefault();
+    selectSubOperation(groupName, subName, opName);
   });
 
   document.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => setPeriod(chip.dataset.period));
   });
 
-  document.getElementById("saleMode")?.addEventListener("change", toggleSaleModeFields);
-  ["tankerCapacityLiters", "tankerCount", "tankerRate", "tankerPricingMode", "timeStart", "timeEnd", "hoursCount", "hourRate"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("input", () => {
-      if (id === "timeStart" || id === "timeEnd") calcHoursFromTime();
-      else calculateSaleTotal();
-    });
-    document.getElementById(id)?.addEventListener("change", () => {
-      if (id === "timeStart" || id === "timeEnd") calcHoursFromTime();
-      else calculateSaleTotal();
-    });
+  document.getElementById("saleMode").addEventListener("change", toggleSaleModeFields);
+  document.getElementById("tankerCapacityLiters")?.addEventListener("input", calculateSaleTotal);
+  document.getElementById("tankerCount").addEventListener("input", calculateSaleTotal);
+  document.getElementById("tankerRate").addEventListener("input", calculateSaleTotal);
+  document.getElementById("tankerPricingMode")?.addEventListener("change", calculateSaleTotal);
+  document.getElementById("timeStart").addEventListener("change", calcHoursFromTime);
+  document.getElementById("timeEnd").addEventListener("change", calcHoursFromTime);
+  document.getElementById("hoursCount").addEventListener("input", calculateSaleTotal);
+  document.getElementById("hourRate").addEventListener("input", calculateSaleTotal);
+  document.getElementById("salePaymentType").addEventListener("change", togglePaidAmountField);
+  document.getElementById("saleForm").addEventListener("submit", handleSaleSubmit);
+  document.getElementById("salesSearch").addEventListener("input", renderSalesTable);
+  document.getElementById("saleDate")?.addEventListener("change", (ev) => {
+    populateAccountingPartnerSelects(ev.target.value || todayISO(), true);
   });
 
-  document.getElementById("salePaymentType")?.addEventListener("change", togglePaidAmountField);
-  document.getElementById("saleForm")?.addEventListener("submit", handleSaleSubmit);
-  document.getElementById("salesSearch")?.addEventListener("input", renderSalesTable);
-
-  document.getElementById("dawerSaleDate")?.addEventListener("change", syncDawerSalePartnerByDate);
-  document.getElementById("dawerSaleMode")?.addEventListener("change", toggleDawerSaleModeFields);
-  [
-    "dawerTankerCapacityLiters",
-    "dawerTankerCount",
-    "dawerTankerRate",
-    "dawerTankerPricingMode",
-    "dawerTimeStart",
-    "dawerTimeEnd",
-    "dawerHoursCount",
-    "dawerHourRate"
-  ].forEach((id) => {
-    document.getElementById(id)?.addEventListener("input", () => {
-      if (id === "dawerTimeStart" || id === "dawerTimeEnd") calcDawerHoursFromTime();
-      else calculateDawerSaleTotal();
-    });
-    document.getElementById(id)?.addEventListener("change", () => {
-      if (id === "dawerTimeStart" || id === "dawerTimeEnd") calcDawerHoursFromTime();
-      else calculateDawerSaleTotal();
-    });
-  });
-  document.getElementById("dawerSalePaymentType")?.addEventListener("change", toggleDawerPaidAmountField);
   document.getElementById("dawerSaleForm")?.addEventListener("submit", handleDawerSaleSubmit);
+  document.getElementById("dawerSaleMode")?.addEventListener("change", toggleDawerSaleModeFields);
+  document.getElementById("dawerTankerCapacityLiters")?.addEventListener("input", calculateDawerSaleTotal);
+  document.getElementById("dawerTankerCount")?.addEventListener("input", calculateDawerSaleTotal);
+  document.getElementById("dawerTankerRate")?.addEventListener("input", calculateDawerSaleTotal);
+  document.getElementById("dawerTankerPricingMode")?.addEventListener("change", calculateDawerSaleTotal);
+  document.getElementById("dawerTimeStart")?.addEventListener("change", calcDawerHoursFromTime);
+  document.getElementById("dawerTimeEnd")?.addEventListener("change", calcDawerHoursFromTime);
+  document.getElementById("dawerHoursCount")?.addEventListener("input", calculateDawerSaleTotal);
+  document.getElementById("dawerHourRate")?.addEventListener("input", calculateDawerSaleTotal);
+  document.getElementById("dawerSalePaymentType")?.addEventListener("change", toggleDawerPaidAmountField);
   document.getElementById("dawerSalesSearch")?.addEventListener("input", renderDawerSalesTable);
+  document.getElementById("dawerSaleDate")?.addEventListener("change", syncDawerSalePartnerByDate);
 
+  document.getElementById("expenseForm").addEventListener("submit", handleExpenseSubmit);
   document.getElementById("expenseCategory")?.addEventListener("change", toggleExpenseOilDistribution);
   document.getElementById("expenseDistributeByHours")?.addEventListener("change", toggleExpenseOilDistribution);
+  document.getElementById("expenseAmount")?.addEventListener("input", renderExpenseOilPreview);
   document.getElementById("expenseOilPeriodMode")?.addEventListener("change", () => {
     toggleExpenseOilCustomDates();
     renderExpenseOilPreview();
   });
-  ["expenseAmount", "expenseOilFrom", "expenseOilTo"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("input", renderExpenseOilPreview);
-    document.getElementById(id)?.addEventListener("change", renderExpenseOilPreview);
-  });
-  document.getElementById("expenseForm")?.addEventListener("submit", handleExpenseSubmit);
+  document.getElementById("expenseOilFrom")?.addEventListener("change", renderExpenseOilPreview);
+  document.getElementById("expenseOilTo")?.addEventListener("change", renderExpenseOilPreview);
+  document.getElementById("expenseOilChargeTarget")?.addEventListener("change", renderExpenseOilPreview);
 
-  document.getElementById("customerForm")?.addEventListener("submit", handleCustomerSubmit);
-  document.getElementById("paymentForm")?.addEventListener("submit", handlePaymentSubmit);
-  document.getElementById("partnerForm")?.addEventListener("submit", handlePartnerSubmit);
-  document.getElementById("payoutForm")?.addEventListener("submit", handlePayoutSubmit);
+  document.getElementById("customerForm").addEventListener("submit", handleCustomerSubmit);
+  document.getElementById("paymentForm").addEventListener("submit", handlePaymentSubmit);
+  document.getElementById("partnerForm").addEventListener("submit", handlePartnerSubmit);
+  document.getElementById("payoutForm").addEventListener("submit", handlePayoutSubmit);
   document.getElementById("partnerStatementSelect")?.addEventListener("change", (e) => {
     renderPartnerStatement(e.target.value);
   });
+  document.getElementById("dawerPartnerStatementSelect")?.addEventListener("change", (e) => {
+    renderDawerPartnerStatement(e.target.value);
+  });
+  document.getElementById("settingsForm").addEventListener("submit", handleSettingsSubmit);
+
+  document.getElementById("exportBackupBtn").addEventListener("click", exportBackup);
+  document.getElementById("importBackupInput").addEventListener("change", importBackup);
+  document.getElementById("resetAllBtn").addEventListener("click", resetAllData);
 
   document.getElementById("dawerStartDate")?.addEventListener("change", (e) => {
     updateDawerStartDate(e.target.value);
   });
-  ["dayShiftStart", "dayShiftEnd"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("change", updateShiftHours);
-  });
+  document.getElementById("dayShiftStart")?.addEventListener("change", updateShiftHours);
+  document.getElementById("dayShiftEnd")?.addEventListener("change", updateShiftHours);
+  document.getElementById("dawerBasis")?.addEventListener("change", renderDawerDaysAndSummary);
+
   document.getElementById("cycleDaySelect")?.addEventListener("change", loadCycleDayEditor);
   document.getElementById("cycleDayType")?.addEventListener("change", toggleCycleDayTypeFields);
   document.getElementById("cycleDayPartner")?.addEventListener("change", saveCycleDayRole);
   document.getElementById("cycleNightPartner")?.addEventListener("change", saveCycleDayRole);
 
-  document.getElementById("dawerBasis")?.addEventListener("change", renderDawerDaysAndSummary);
-  document.getElementById("dawerPartnerStatementSelect")?.addEventListener("change", (e) => {
-    dawerQuickActionMode = "";
-    renderDawerPartnerStatement(e.target.value);
-  });
-
+  document.getElementById("oilChangeAmount")?.addEventListener("input", renderOilHoursDistribution);
   document.getElementById("oilPeriodMode")?.addEventListener("change", () => {
     toggleOilCustomDates();
     renderOilHoursDistribution();
   });
-  ["oilChangeAmount", "oilPeriodFrom", "oilPeriodTo"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("input", renderOilHoursDistribution);
-    document.getElementById(id)?.addEventListener("change", renderOilHoursDistribution);
-  });
+  document.getElementById("oilPeriodFrom")?.addEventListener("change", renderOilHoursDistribution);
+  document.getElementById("oilPeriodTo")?.addEventListener("change", renderOilHoursDistribution);
+  document.getElementById("applyOilByHoursBtn")?.addEventListener("click", applyOilCostByHours);
 
-  document.getElementById("settingsForm")?.addEventListener("submit", handleSettingsSubmit);
-  document.getElementById("exportBackupBtn")?.addEventListener("click", exportBackup);
-  document.getElementById("importBackupInput")?.addEventListener("change", importBackup);
-  document.getElementById("resetDataBtn")?.addEventListener("click", resetAllData);
+  window.addEventListener("resize", forceDawerSubNavRowLayout);
+  window.addEventListener("orientationchange", forceDawerSubNavRowLayout);
 }
 
 function init() {
+  if (!localStorage.getItem(ROLE_STORAGE_KEY)) {
+    userRole = "partner";
+    localStorage.setItem(ROLE_STORAGE_KEY, "partner");
+  }
+
   document.getElementById("saleDate").value = todayISO();
   document.getElementById("expenseDate").value = todayISO();
   document.getElementById("paymentDate").value = todayISO();
   document.getElementById("payoutDate").value = todayISO();
-  const dawerSaleDateEl = document.getElementById("dawerSaleDate");
-  if (dawerSaleDateEl) dawerSaleDateEl.value = todayISO();
-  const oilChangeDateEl = document.getElementById("oilChangeDate");
-  if (oilChangeDateEl) oilChangeDateEl.value = todayISO();
-
   document.getElementById("tankerRate").value = state.settings.defaultTankerRate;
   document.getElementById("hourRate").value = state.settings.defaultHourRate;
-  const dawerTankerRateEl = document.getElementById("dawerTankerRate");
-  if (dawerTankerRateEl) dawerTankerRateEl.value = state.settings.defaultTankerRate;
-  const dawerHourRateEl = document.getElementById("dawerHourRate");
-  if (dawerHourRateEl) dawerHourRateEl.value = state.settings.defaultHourRate;
 
   populateSettingsForm();
   bindEvents();
-
-  const activeTabBtn = document.querySelector(".tab-btn.active");
-  const initialTab = activeTabBtn?.dataset.tab || "dashboard";
-  switchTab(initialTab, false, false);
-
-  renderAll();
-  applyAllSectionPairs(true);
-  applyAllSingleFocusSections();
-  forceDawerSubNavRowLayout();
-  ensureDawerContentVisible();
-  syncTabVisualStates();
+  toggleSaleModeFields();
+  togglePaidAmountField();
+  toggleExpenseOilDistribution();
   initRealtimeSync();
+  renderAll();
+  switchTab("dashboard", true, true);
 }
 
 document.addEventListener("DOMContentLoaded", init);
